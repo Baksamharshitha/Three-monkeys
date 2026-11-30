@@ -1,0 +1,1400 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../models/kitchen_models.dart';
+import '../theme/app_theme.dart';
+import 'notification_service.dart';
+
+class KitchenStore extends ChangeNotifier {
+  String serverUrl = 'http://127.0.0.1:8000';
+  bool backendConnected = false;
+
+  String? authToken;
+  UserProfile? user;
+
+  // Home selection state
+  String selectedCategory = 'veg'; // veg, non_veg, gym_veg, gym_non_veg
+  String selectedNonVegType = 'chicken'; // chicken, fish, eggs
+  String selectedSlot = 'lunch'; // lunch, dinner
+
+  List<DailyMenu> menus = [];
+  SubscriptionRecord? activeSubscription;
+  List<SubscriptionRecord> subscriptionHistory = [];
+
+  bool hasActiveSubForAddons = false;
+  bool canOrderAddons = false;
+  String addonLockReason = '';
+  AddonWindow addonWindow = AddonWindow(
+    kitchenTime: '10:00',
+    cutoffTime: '11:00',
+    isBeforeCutoff: true,
+    secondsRemaining: 3600,
+    isDemoClock: false,
+  );
+  List<AddonItem> addons = [];
+  List<AddonOrder> todayAddonOrders = [];
+  final Map<int, int> addonCart = {};
+
+  List<KitchenNotification> notifications = [];
+  int unreadNotifCount = 0;
+
+  // Admin state
+  bool adminAuthenticated = false;
+  String adminPin = '1234';
+  Map<String, dynamic>? adminDashboard;
+  List<Map<String, dynamic>> adminUsers = [];
+  List<Map<String, dynamic>> adminSubscriptions = [];
+  List<Map<String, dynamic>> adminScheduledMenus = [];
+
+  bool isLoading = false;
+  String? lastError;
+
+  WebSocketChannel? _wsChannel;
+  StreamSubscription? _wsSub;
+  Timer? _clockTimer;
+  Timer? _pollTimer;
+  int _lastSeenNotifId = 0;
+
+  // Local offline fallback store
+  bool _demoClockEnabled = false;
+  String _demoClockTime = '09:30';
+  final List<Map<String, dynamic>> _localSubscribers = [];
+  final List<AddonOrder> _localAddonOrders = [];
+
+  Map<String, Map<String, double>> pricingMatrix = {
+    'veg': {'daily': 149, 'weekly': 949, 'monthly': 3499},
+    'non_veg': {'daily': 189, 'weekly': 1199, 'monthly': 4499},
+    'gym_veg': {'daily': 199, 'weekly': 1249, 'monthly': 4699},
+    'gym_non_veg': {'daily': 239, 'weekly': 1499, 'monthly': 5499},
+  };
+
+  double computePlanPrice(String planType, String category, String mealSlot) {
+    final base = pricingMatrix[category]?[planType] ?? 949;
+    if (mealSlot == 'both') return (base * 1.85).roundToDouble();
+    return base;
+  }
+
+  Future<void> initialize({bool startTimers = true}) async {
+    final prefs = await SharedPreferences.getInstance();
+    serverUrl = prefs.getString('tm_server_url') ?? 'http://127.0.0.1:8000';
+    authToken = prefs.getString('tm_auth_token');
+    selectedCategory = prefs.getString('tm_sel_cat') ?? 'veg';
+    selectedNonVegType = prefs.getString('tm_sel_nv') ?? 'chicken';
+    _lastSeenNotifId = prefs.getInt('tm_last_notif_id') ?? 0;
+
+    final userJson = prefs.getString('tm_user_json');
+    if (userJson != null) {
+      user = UserProfile.fromJson(jsonDecode(userJson) as Map<String, dynamic>);
+      selectedCategory = user!.preferredCategory;
+      if (user!.preferredNonVeg != 'none') {
+        selectedNonVegType = user!.preferredNonVeg;
+      }
+    }
+
+    _seedOfflineDefaults();
+    await _loadLocalState(prefs);
+    if (startTimers) {
+      await checkBackendHealth();
+      await refreshAll();
+      _startTimers();
+    }
+  }
+
+  void _startTimers() {
+    _clockTimer?.cancel();
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (addonWindow.isBeforeCutoff && addonWindow.secondsRemaining > 0) {
+        addonWindow = AddonWindow(
+          kitchenTime: addonWindow.kitchenTime,
+          cutoffTime: addonWindow.cutoffTime,
+          isBeforeCutoff: addonWindow.secondsRemaining > 1,
+          secondsRemaining: max(0, addonWindow.secondsRemaining - 1),
+          isDemoClock: addonWindow.isDemoClock,
+        );
+        notifyListeners();
+      }
+    });
+
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
+      if (authToken != null) {
+        await fetchNotifications(triggerBannerOnNew: true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _pollTimer?.cancel();
+    _wsSub?.cancel();
+    _wsChannel?.sink.close();
+    super.dispose();
+  }
+
+  Future<bool> checkBackendHealth() async {
+    try {
+      final res = await http
+          .get(Uri.parse('$serverUrl/api/health'))
+          .timeout(const Duration(seconds: 2));
+      backendConnected = res.statusCode == 200;
+      if (backendConnected) {
+        _connectWebSocket();
+      }
+    } catch (_) {
+      backendConnected = false;
+    }
+    notifyListeners();
+    return backendConnected;
+  }
+
+  void _connectWebSocket() {
+    try {
+      _wsSub?.cancel();
+      _wsChannel?.sink.close();
+      final wsUrl = serverUrl.replaceFirst('http://', 'ws://').replaceFirst('https://', 'wss://');
+      _wsChannel = WebSocketChannel.connect(Uri.parse('$wsUrl/ws/notifications'));
+      _wsSub = _wsChannel!.stream.listen((event) {
+        try {
+          final data = jsonDecode(event.toString()) as Map<String, dynamic>;
+          final notif = KitchenNotification.fromJson(data);
+          _handleIncomingNotification(notif);
+          fetchMenu();
+          fetchActiveSubscription();
+        } catch (_) {}
+      }, onError: (_) {});
+    } catch (_) {}
+  }
+
+  void _handleIncomingNotification(KitchenNotification notif) async {
+    if (notifications.any((n) => n.id == notif.id)) return;
+    notifications.insert(0, notif);
+    unreadNotifCount++;
+    if (notif.id > _lastSeenNotifId) {
+      _lastSeenNotifId = notif.id;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('tm_last_notif_id', _lastSeenNotifId);
+      await NotificationService.instance.showMenuPush(
+        id: notif.id,
+        title: notif.title,
+        body: notif.body,
+      );
+    }
+    notifyListeners();
+  }
+
+  Map<String, String> get _authHeaders => {
+        'Content-Type': 'application/json',
+        if (authToken != null) 'Authorization': 'Bearer $authToken',
+      };
+
+  Map<String, String> get _adminHeaders => {
+        'Content-Type': 'application/json',
+        'X-Admin-Pin': adminPin,
+      };
+
+  Future<void> setServerUrl(String url) async {
+    serverUrl = url.trim().replaceAll(RegExp(r'/$'), '');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('tm_server_url', serverUrl);
+    await checkBackendHealth();
+    await refreshAll();
+  }
+
+  Future<void> setMealSelection({String? category, String? nonVegType, String? slot}) async {
+    if (category != null) selectedCategory = category;
+    if (nonVegType != null) selectedNonVegType = nonVegType;
+    if (slot != null) selectedSlot = slot;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('tm_sel_cat', selectedCategory);
+    await prefs.setString('tm_sel_nv', selectedNonVegType);
+    await fetchMenu();
+  }
+
+  Future<String> requestOtp(String phone) async {
+    lastError = null;
+    if (await checkBackendHealth()) {
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/auth/request-otp'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'phone': phone}),
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Failed to request OTP');
+      }
+      return body['demo_otp'].toString();
+    }
+    // Offline fallback OTP
+    return '482910';
+  }
+
+  Future<void> verifyOtpAndLogin({
+    required String name,
+    required String phone,
+    required String address,
+    required String landmark,
+    required String pincode,
+    required String otp,
+  }) async {
+    isLoading = true;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (await checkBackendHealth()) {
+        final res = await http.post(
+          Uri.parse('$serverUrl/api/auth/verify-otp'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'name': name,
+            'phone': phone,
+            'address': address,
+            'landmark': landmark,
+            'pincode': pincode,
+            'otp': otp,
+            'preferred_category': selectedCategory,
+            'preferred_non_veg': selectedNonVegType,
+          }),
+        );
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        if (res.statusCode != 200) {
+          throw Exception(body['detail'] ?? 'OTP verification failed');
+        }
+        authToken = body['token'].toString();
+        user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+      } else {
+        if (otp.trim().length < 4) {
+          throw Exception('Enter valid 6-digit OTP');
+        }
+        authToken = 'local_${DateTime.now().millisecondsSinceEpoch}';
+        user = UserProfile(
+          id: 1,
+          name: name.trim(),
+          phone: phone.trim(),
+          address: address.trim(),
+          landmark: landmark.trim(),
+          pincode: pincode.trim(),
+          preferredCategory: selectedCategory,
+          preferredNonVeg: selectedNonVegType,
+        );
+      }
+      await prefs.setString('tm_auth_token', authToken!);
+      await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
+      await refreshAll();
+    } finally {
+      isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> updateProfile({
+    required String name,
+    required String address,
+    required String landmark,
+    required String pincode,
+    required String dietaryNotes,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.put(
+        Uri.parse('$serverUrl/api/users/me'),
+        headers: _authHeaders,
+        body: jsonEncode({
+          'name': name,
+          'address': address,
+          'landmark': landmark,
+          'pincode': pincode,
+          'dietary_notes': dietaryNotes,
+          'preferred_category': selectedCategory,
+          'preferred_non_veg': selectedNonVegType,
+        }),
+      );
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+      }
+    } else if (user != null) {
+      user = UserProfile(
+        id: user!.id,
+        name: name,
+        phone: user!.phone,
+        address: address,
+        landmark: landmark,
+        pincode: pincode,
+        preferredCategory: selectedCategory,
+        preferredNonVeg: selectedNonVegType,
+        dietaryNotes: dietaryNotes,
+      );
+    }
+    if (user != null) {
+      await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
+    }
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('tm_auth_token');
+    await prefs.remove('tm_user_json');
+    authToken = null;
+    user = null;
+    activeSubscription = null;
+    adminAuthenticated = false;
+    addonCart.clear();
+    notifyListeners();
+  }
+
+  Future<void> deleteAccount() async {
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.delete(
+        Uri.parse('$serverUrl/api/users/me'),
+        headers: _authHeaders,
+      );
+      if (res.statusCode != 200) {
+        throw Exception('Failed to delete account');
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('tm_auth_token');
+    await prefs.remove('tm_user_json');
+    await prefs.remove('tm_local_sub');
+    authToken = null;
+    user = null;
+    activeSubscription = null;
+    subscriptionHistory = [];
+    adminAuthenticated = false;
+    addonCart.clear();
+    notifyListeners();
+  }
+
+  Future<void> refreshAll() async {
+    await Future.wait([fetchMenu(), fetchPlans()]);
+    if (authToken != null) {
+      await Future.wait([
+        fetchActiveSubscription(),
+        fetchAddons(),
+        fetchNotifications(triggerBannerOnNew: false),
+      ]);
+    }
+  }
+
+  Future<void> fetchPlans() async {
+    if (backendConnected) {
+      try {
+        final res = await http
+            .get(Uri.parse('$serverUrl/api/plans'))
+            .timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          final rawPricing = body['pricing'] as Map<String, dynamic>?;
+          if (rawPricing != null) {
+            final updated = <String, Map<String, double>>{};
+            for (final entry in rawPricing.entries) {
+              final inner = entry.value as Map<String, dynamic>;
+              updated[entry.key] = {
+                'daily': (inner['daily'] as num).toDouble(),
+                'weekly': (inner['weekly'] as num).toDouble(),
+                'monthly': (inner['monthly'] as num).toDouble(),
+              };
+            }
+            pricingMatrix = updated;
+            notifyListeners();
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> fetchMenu() async {
+    if (backendConnected) {
+      try {
+        final res = await http
+            .get(Uri.parse('$serverUrl/api/menu/today'))
+            .timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          menus = (body['menus'] as List<dynamic>)
+              .map((e) => DailyMenu.fromJson(e as Map<String, dynamic>))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
+  DailyMenu? get currentSelectedMenu {
+    final isNv = selectedCategory == 'non_veg' || selectedCategory == 'gym_non_veg';
+    final nvKey = isNv ? selectedNonVegType : 'none';
+    final exact = menus.where((m) =>
+        m.category == selectedCategory &&
+        m.nonVegType == nvKey &&
+        m.mealSlot == selectedSlot);
+    if (exact.isNotEmpty) return exact.first;
+
+    final anySlot = menus.where((m) =>
+        m.category == selectedCategory && m.nonVegType == nvKey);
+    if (anySlot.isNotEmpty) return anySlot.first;
+
+    final anyCat = menus.where((m) => m.category == selectedCategory);
+    return anyCat.isNotEmpty ? anyCat.first : (menus.isNotEmpty ? menus.first : null);
+  }
+
+  Future<void> fetchActiveSubscription() async {
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/subscriptions/active'),
+          headers: _authHeaders,
+        );
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          activeSubscription = body['active_subscription'] != null
+              ? SubscriptionRecord.fromJson(body['active_subscription'] as Map<String, dynamic>)
+              : null;
+          subscriptionHistory = (body['history'] as List<dynamic>? ?? [])
+              .map((e) => SubscriptionRecord.fromJson(e as Map<String, dynamic>))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
+  Future<void> subscribe({
+    required String planType,
+    required String category,
+    required String nonVegType,
+    required String mealSlot,
+    required String startDate,
+    required String paymentMethod,
+  }) async {
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/subscriptions'),
+        headers: _authHeaders,
+        body: jsonEncode({
+          'plan_type': planType,
+          'category': category,
+          'non_veg_type': nonVegType,
+          'meal_slot': mealSlot,
+          'start_date': startDate,
+          'payment_method': paymentMethod,
+        }),
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Subscription failed');
+      }
+      activeSubscription = SubscriptionRecord.fromJson(body['subscription'] as Map<String, dynamic>);
+    } else {
+      final days = planType == 'daily' ? 1 : (planType == 'weekly' ? 7 : 30);
+      final startD = DateTime.parse(startDate);
+      final sub = _buildLocalSubscription(
+        id: DateTime.now().millisecondsSinceEpoch,
+        planType: planType,
+        category: category,
+        nonVegType: (category == 'non_veg' || category == 'gym_non_veg') ? nonVegType : 'none',
+        mealSlot: mealSlot,
+        startDate: DateFormat('yyyy-MM-dd').format(startD),
+        durationDays: days,
+        heldDates: [],
+        amountPaid: computePlanPrice(planType, category, mealSlot),
+        paymentMethod: paymentMethod,
+        kitchenStatus: 'preparing',
+      );
+      activeSubscription = sub;
+      subscriptionHistory.insert(0, sub);
+      await _saveLocalState();
+    }
+
+    await NotificationService.instance.showMenuPush(
+      id: 9001,
+      title: 'Three Monkeys Plan Activated!',
+      body: 'Your $planType ${categoryLabel(category)} plan is active. Add-ons unlocked before 11:00 AM!',
+    );
+    await fetchAddons();
+    await fetchNotifications(triggerBannerOnNew: false);
+    notifyListeners();
+  }
+
+  Future<String> toggleHoldDay(CalendarDay day) async {
+    final sub = activeSubscription;
+    if (sub == null) throw Exception('No active subscription');
+    if (sub.planType == 'daily') {
+      throw Exception('Day holds & carry-forward are only available on Weekly & Monthly plans');
+    }
+    final action = day.isHeld ? 'unhold' : 'hold';
+
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/subscriptions/${sub.id}/$action'),
+        headers: _authHeaders,
+        body: jsonEncode({
+          'hold_date': day.date,
+          'reason': 'User paused day & carried forward',
+        }),
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Could not update hold');
+      }
+      activeSubscription = SubscriptionRecord.fromJson(body['subscription'] as Map<String, dynamic>);
+      notifyListeners();
+      return body['message']?.toString() ?? 'Updated!';
+    } else {
+      final holds = List<String>.from(sub.heldDates);
+      if (day.isHeld) {
+        holds.remove(day.date);
+      } else {
+        holds.add(day.date);
+      }
+      activeSubscription = _buildLocalSubscription(
+        id: sub.id,
+        planType: sub.planType,
+        category: sub.category,
+        nonVegType: sub.nonVegType,
+        mealSlot: sub.mealSlot,
+        startDate: sub.startDate,
+        durationDays: sub.durationDays,
+        heldDates: holds,
+        amountPaid: sub.amountPaid,
+        paymentMethod: sub.paymentMethod,
+        kitchenStatus: sub.todayKitchenStatus,
+      );
+      await _saveLocalState();
+      notifyListeners();
+      return day.isHeld
+          ? 'Resumed delivery for ${day.date}.'
+          : 'Day paused for ${day.date} & carried forward! Plan extended to ${activeSubscription!.effectiveEndDate}.';
+    }
+  }
+
+  Future<void> fetchAddons() async {
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      try {
+        final res = await http.get(Uri.parse('$serverUrl/api/addons'), headers: _authHeaders);
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          hasActiveSubForAddons = body['has_active_subscription'] == true;
+          canOrderAddons = body['can_order_addons'] == true;
+          addonLockReason = body['lock_reason']?.toString() ?? '';
+          addonWindow = AddonWindow.fromJson(body['window'] as Map<String, dynamic>);
+          addons = (body['addons'] as List<dynamic>? ?? [])
+              .map((e) => AddonItem.fromJson(e as Map<String, dynamic>))
+              .toList();
+          todayAddonOrders = (body['today_orders'] as List<dynamic>? ?? [])
+              .map((e) => AddonOrder.fromJson(e as Map<String, dynamic>))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    // Offline rule enforcement
+    final now = _getLocalKitchenClock();
+    final cutoff = DateTime(now.year, now.month, now.day, 11, 0);
+    final before11 = now.isBefore(cutoff);
+    addonWindow = AddonWindow(
+      kitchenTime: DateFormat('HH:mm').format(now),
+      cutoffTime: '11:00',
+      isBeforeCutoff: before11,
+      secondsRemaining: before11 ? cutoff.difference(now).inSeconds : 0,
+      isDemoClock: _demoClockEnabled,
+    );
+    hasActiveSubForAddons = activeSubscription != null;
+    if (!hasActiveSubForAddons) {
+      canOrderAddons = false;
+      addonLockReason = 'Add-ons are exclusive to active Three Monkeys subscribers.';
+    } else if (!before11) {
+      canOrderAddons = false;
+      addonLockReason = "Today's add-on booking closed at 11:00 AM.";
+    } else {
+      canOrderAddons = true;
+      addonLockReason = '';
+    }
+    notifyListeners();
+  }
+
+  void updateAddonCart(int addonId, int delta) {
+    final current = addonCart[addonId] ?? 0;
+    final next = current + delta;
+    if (next <= 0) {
+      addonCart.remove(addonId);
+    } else {
+      addonCart[addonId] = min(10, next);
+    }
+    notifyListeners();
+  }
+
+  double get addonCartTotal {
+    double sum = 0;
+    for (final entry in addonCart.entries) {
+      final item = addons.where((a) => a.id == entry.key).firstOrNull;
+      if (item != null) sum += item.price * entry.value;
+    }
+    return sum;
+  }
+
+  Future<AddonOrder> bookAndPayAddons(String paymentMethod) async {
+    if (!hasActiveSubForAddons) {
+      throw Exception('Active subscription required to book add-ons');
+    }
+    if (!canOrderAddons) {
+      throw Exception('Add-ons can only be booked and paid before 11:00 AM');
+    }
+    if (addonCart.isEmpty) {
+      throw Exception('Please select at least one add-on');
+    }
+
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final itemsPayload = addonCart.entries
+          .map((e) => {'addon_id': e.key, 'quantity': e.value})
+          .toList();
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/addons/order'),
+        headers: _authHeaders,
+        body: jsonEncode({'items': itemsPayload, 'payment_method': paymentMethod}),
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Add-on booking failed');
+      }
+      addonCart.clear();
+      await fetchAddons();
+      return AddonOrder.fromJson(body['order'] as Map<String, dynamic>);
+    } else {
+      final itemsList = <Map<String, dynamic>>[];
+      double total = 0;
+      for (final entry in addonCart.entries) {
+        final item = addons.firstWhere((a) => a.id == entry.key);
+        final line = item.price * entry.value;
+        total += line;
+        itemsList.add({
+          'addon_id': item.id,
+          'name': item.name,
+          'quantity': entry.value,
+          'unit_price': item.price,
+          'line_total': line,
+        });
+      }
+      final order = AddonOrder(
+        id: DateTime.now().millisecondsSinceEpoch,
+        orderDate: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+        items: itemsList,
+        totalAmount: total,
+        paymentMethod: paymentMethod,
+        paymentRef: 'TM-ADD-${Random().nextInt(899999) + 100000}',
+        paymentStatus: 'paid',
+        kitchenStatus: 'preparing',
+      );
+      _localAddonOrders.insert(0, order);
+      todayAddonOrders = List.from(_localAddonOrders);
+      addonCart.clear();
+      notifyListeners();
+      return order;
+    }
+  }
+
+  Future<void> fetchNotifications({bool triggerBannerOnNew = true}) async {
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/notifications'),
+          headers: _authHeaders,
+        );
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          final list = (body['notifications'] as List<dynamic>)
+              .map((e) => KitchenNotification.fromJson(e as Map<String, dynamic>))
+              .toList();
+          if (triggerBannerOnNew && list.isNotEmpty && list.first.id > _lastSeenNotifId) {
+            final newest = list.first;
+            _lastSeenNotifId = newest.id;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setInt('tm_last_notif_id', _lastSeenNotifId);
+            await NotificationService.instance.showMenuPush(
+              id: newest.id,
+              title: newest.title,
+              body: newest.body,
+            );
+            unreadNotifCount++;
+          }
+          notifications = list;
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+  }
+
+  void markNotificationsRead() {
+    unreadNotifCount = 0;
+    notifyListeners();
+  }
+
+  // ---------- Admin Methods ----------
+
+  Future<bool> loginAdmin(String pin) async {
+    if (backendConnected) {
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/admin/login'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'pin': pin}),
+      );
+      if (res.statusCode == 200) {
+        adminPin = pin;
+        adminAuthenticated = true;
+        await fetchAdminDashboard();
+        notifyListeners();
+        return true;
+      }
+      return false;
+    }
+    if (pin == '1234') {
+      adminPin = pin;
+      adminAuthenticated = true;
+      await fetchAdminDashboard();
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> fetchAdminDashboard() async {
+    if (backendConnected && adminAuthenticated) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/admin/dashboard'),
+          headers: _adminHeaders,
+        );
+        if (res.statusCode == 200) {
+          adminDashboard = jsonDecode(res.body) as Map<String, dynamic>;
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    // Offline fallback dashboard
+    final sub = activeSubscription;
+    adminDashboard = {
+      'kpis': {
+        'total_users': user != null ? 1 : 0,
+        'active_subscribers': sub != null ? 1 : 0,
+        'meals_to_cook_today': (sub != null && !sub.todayIsHeld) ? 1 : 0,
+        'held_meals_today': (sub != null && sub.todayIsHeld) ? 1 : 0,
+        'today_addon_orders': todayAddonOrders.length,
+        'total_revenue': (sub?.amountPaid ?? 0) +
+            todayAddonOrders.fold<double>(0, (s, o) => s + o.totalAmount),
+      },
+      'prep_breakdown': {
+        'veg': (sub?.category == 'veg' && !sub!.todayIsHeld) ? 1 : 0,
+        'non_veg_chicken': (sub?.category == 'non_veg' && sub?.nonVegType == 'chicken' && !sub!.todayIsHeld) ? 1 : 0,
+        'non_veg_fish': (sub?.category == 'non_veg' && sub?.nonVegType == 'fish' && !sub!.todayIsHeld) ? 1 : 0,
+        'non_veg_eggs': (sub?.category == 'non_veg' && sub?.nonVegType == 'eggs' && !sub!.todayIsHeld) ? 1 : 0,
+        'gym_veg': (sub?.category == 'gym_veg' && !sub!.todayIsHeld) ? 1 : 0,
+        'gym_non_veg_chicken': (sub?.category == 'gym_non_veg' && sub?.nonVegType == 'chicken' && !sub!.todayIsHeld) ? 1 : 0,
+        'gym_non_veg_fish': (sub?.category == 'gym_non_veg' && sub?.nonVegType == 'fish' && !sub!.todayIsHeld) ? 1 : 0,
+        'gym_non_veg_eggs': (sub?.category == 'gym_non_veg' && sub?.nonVegType == 'eggs' && !sub!.todayIsHeld) ? 1 : 0,
+      },
+      'window': {
+        'kitchen_time': addonWindow.kitchenTime,
+        'cutoff_time': addonWindow.cutoffTime,
+        'is_before_cutoff': addonWindow.isBeforeCutoff,
+        'is_demo_clock': _demoClockEnabled,
+      },
+      'subscribers': sub != null
+          ? [
+              {
+                'id': sub.id,
+                'user_name': user?.name ?? 'Customer',
+                'user_phone': user?.phone ?? '',
+                'user_address': user?.address ?? '',
+                'plan_type': sub.planType,
+                'meal_slot': sub.mealSlot,
+                'category': sub.category,
+                'non_veg_type': sub.nonVegType,
+                'effective_end_date': sub.effectiveEndDate,
+                'held_count': sub.heldCount,
+                'today_kitchen_status': sub.todayKitchenStatus,
+              }
+            ]
+          : [],
+      'addons_catalog': addons
+          .map((a) => {
+                'id': a.id,
+                'name': a.name,
+                'price': a.price,
+                'is_available': a.isAvailable ? 1 : 0,
+              })
+          .toList(),
+    };
+    notifyListeners();
+  }
+
+  Future<void> adminPublishMenuAndPush({
+    required String category,
+    required String nonVegType,
+    required String mealSlot,
+    required String title,
+    required String subtitle,
+    required List<String> items,
+    required int calories,
+    required int proteinG,
+    required bool sendPush,
+    String? menuDate,
+    String publishTime = '08:00',
+    bool isScheduled = false,
+  }) async {
+    final nv = (category == 'non_veg' || category == 'gym_non_veg') ? nonVegType : 'none';
+    if (backendConnected) {
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/admin/menu'),
+        headers: _adminHeaders,
+        body: jsonEncode({
+          if (menuDate != null && menuDate.isNotEmpty) 'menu_date': menuDate,
+          'category': category,
+          'non_veg_type': nv,
+          'meal_slot': mealSlot,
+          'title': title,
+          'subtitle': subtitle,
+          'items': items,
+          'calories': calories,
+          'protein_g': proteinG,
+          'carbs_g': 52,
+          'fat_g': 16,
+          'chef_note': 'Freshly updated by Three Monkeys Chef',
+          'publish_time': publishTime,
+          'is_scheduled': isScheduled,
+          'send_push': sendPush && !isScheduled,
+        }),
+      );
+      if (res.statusCode != 200) {
+        throw Exception('Failed to update menu');
+      }
+      await fetchMenu();
+      await fetchAdminScheduledMenus();
+      await fetchNotifications(triggerBannerOnNew: true);
+    } else {
+      if (!isScheduled) {
+        final idx = menus.indexWhere((m) =>
+            m.category == category && m.nonVegType == nv && m.mealSlot == mealSlot);
+        final newMenu = DailyMenu(
+          id: DateTime.now().millisecondsSinceEpoch,
+          menuDate: menuDate ?? DateFormat('yyyy-MM-dd').format(DateTime.now()),
+          category: category,
+          nonVegType: nv,
+          mealSlot: mealSlot,
+          title: title,
+          subtitle: subtitle,
+          items: items,
+          calories: calories,
+          proteinG: proteinG,
+          carbsG: 52,
+          fatG: 16,
+          chefNote: 'Freshly updated by Three Monkeys Chef',
+        );
+        if (idx >= 0) {
+          menus[idx] = newMenu;
+        } else {
+          menus.add(newMenu);
+        }
+      }
+      adminScheduledMenus.insert(0, {
+        'menu_date': menuDate ?? DateFormat('yyyy-MM-dd').format(DateTime.now()),
+        'category': category,
+        'non_veg_type': nv,
+        'meal_slot': mealSlot,
+        'title': title,
+        'publish_time': publishTime,
+        'is_scheduled': isScheduled ? 1 : 0,
+        'is_visible_now': !isScheduled,
+      });
+      if (sendPush && !isScheduled) {
+        final notif = KitchenNotification(
+          id: DateTime.now().millisecondsSinceEpoch,
+          title: 'New Menu Live: ${categoryLabel(category)}',
+          body: '$title (${proteinG}g protein) is ready! Order add-ons before 11:00 AM.',
+          notifType: 'menu',
+          category: category,
+          createdAt: DateTime.now().toIso8601String(),
+        );
+        _handleIncomingNotification(notif);
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> fetchAdminScheduledMenus() async {
+    if (backendConnected && adminAuthenticated) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/admin/menus/scheduled'),
+          headers: _adminHeaders,
+        );
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          adminScheduledMenus = (body['menus'] as List<dynamic>)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> adminUpdatePricing({
+    required String category,
+    required double daily,
+    required double weekly,
+    required double monthly,
+  }) async {
+    if (backendConnected && adminAuthenticated) {
+      final res = await http.put(
+        Uri.parse('$serverUrl/api/admin/pricing'),
+        headers: _adminHeaders,
+        body: jsonEncode({
+          'category': category,
+          'daily': daily,
+          'weekly': weekly,
+          'monthly': monthly,
+        }),
+      );
+      if (res.statusCode != 200) throw Exception('Failed to update prices');
+    }
+    pricingMatrix[category] = {'daily': daily, 'weekly': weekly, 'monthly': monthly};
+    notifyListeners();
+  }
+
+  Future<void> fetchAdminUsers() async {
+    if (backendConnected && adminAuthenticated) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/admin/users'),
+          headers: _adminHeaders,
+        );
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          adminUsers = (body['users'] as List<dynamic>)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    adminUsers = user != null ? [{...user!.toJson(), 'subscription_count': activeSubscription != null ? 1 : 0}] : [];
+    notifyListeners();
+  }
+
+  Future<void> fetchAdminSubscriptions() async {
+    if (backendConnected && adminAuthenticated) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/admin/subscriptions'),
+          headers: _adminHeaders,
+        );
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          adminSubscriptions = (body['subscriptions'] as List<dynamic>)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    if (activeSubscription != null) {
+      adminSubscriptions = [
+        {
+          'id': activeSubscription!.id,
+          'user_name': user?.name ?? 'Subscriber',
+          'user_phone': user?.phone ?? '',
+          'plan_type': activeSubscription!.planType,
+          'category': activeSubscription!.category,
+          'non_veg_type': activeSubscription!.nonVegType,
+          'meal_slot': activeSubscription!.mealSlot,
+          'start_date': activeSubscription!.startDate,
+          'effective_end_date': activeSubscription!.effectiveEndDate,
+          'held_count': activeSubscription!.heldCount,
+          'delivered_count': activeSubscription!.deliveredCount,
+          'amount_paid': activeSubscription!.amountPaid,
+          'today_kitchen_status': activeSubscription!.todayKitchenStatus,
+        }
+      ];
+    } else {
+      adminSubscriptions = [];
+    }
+    notifyListeners();
+  }
+
+  Future<void> adminSendPush(String title, String body) async {
+    if (backendConnected) {
+      await http.post(
+        Uri.parse('$serverUrl/api/admin/push'),
+        headers: _adminHeaders,
+        body: jsonEncode({'title': title, 'body': body, 'category': 'all'}),
+      );
+      await fetchNotifications(triggerBannerOnNew: true);
+    } else {
+      final notif = KitchenNotification(
+        id: DateTime.now().millisecondsSinceEpoch,
+        title: title,
+        body: body,
+        notifType: 'announcement',
+        category: 'all',
+        createdAt: DateTime.now().toIso8601String(),
+      );
+      _handleIncomingNotification(notif);
+    }
+  }
+
+  Future<void> adminUpdateKitchenStatus(int subscriptionId, String status) async {
+    if (backendConnected) {
+      await http.post(
+        Uri.parse('$serverUrl/api/admin/orders/status'),
+        headers: _adminHeaders,
+        body: jsonEncode({'subscription_id': subscriptionId, 'today_kitchen_status': status}),
+      );
+      await fetchAdminDashboard();
+      await fetchActiveSubscription();
+      await fetchNotifications(triggerBannerOnNew: true);
+    } else if (activeSubscription != null && activeSubscription!.id == subscriptionId) {
+      activeSubscription = _buildLocalSubscription(
+        id: activeSubscription!.id,
+        planType: activeSubscription!.planType,
+        category: activeSubscription!.category,
+        nonVegType: activeSubscription!.nonVegType,
+        mealSlot: activeSubscription!.mealSlot,
+        startDate: activeSubscription!.startDate,
+        durationDays: activeSubscription!.durationDays,
+        heldDates: activeSubscription!.heldDates,
+        amountPaid: activeSubscription!.amountPaid,
+        paymentMethod: activeSubscription!.paymentMethod,
+        kitchenStatus: status,
+      );
+      await fetchAdminDashboard();
+      notifyListeners();
+    }
+  }
+
+  Future<void> adminToggleDemoClock(bool enabled, {String time = '09:30'}) async {
+    _demoClockEnabled = enabled;
+    _demoClockTime = time;
+    if (backendConnected) {
+      await http.post(
+        Uri.parse('$serverUrl/api/admin/settings/clock'),
+        headers: _adminHeaders,
+        body: jsonEncode({'demo_clock_enabled': enabled, 'demo_clock_time': time}),
+      );
+    }
+    await fetchAddons();
+    await fetchAdminDashboard();
+  }
+
+  Future<void> adminToggleAddon(int addonId, bool available, double price) async {
+    if (backendConnected) {
+      await http.post(
+        Uri.parse('$serverUrl/api/admin/addons/toggle'),
+        headers: _adminHeaders,
+        body: jsonEncode({'addon_id': addonId, 'is_available': available, 'price': price}),
+      );
+      await fetchAddons();
+      await fetchAdminDashboard();
+    }
+  }
+
+  // ---------- Local Fallback Helpers ----------
+
+  DateTime _getLocalKitchenClock() {
+    final now = DateTime.now();
+    if (_demoClockEnabled) {
+      final parts = _demoClockTime.split(':');
+      return DateTime(now.year, now.month, now.day, int.parse(parts[0]), int.parse(parts[1]));
+    }
+    return now;
+  }
+
+  SubscriptionRecord _buildLocalSubscription({
+    required int id,
+    required String planType,
+    required String category,
+    required String nonVegType,
+    required String mealSlot,
+    required String startDate,
+    required int durationDays,
+    required List<String> heldDates,
+    required double amountPaid,
+    required String paymentMethod,
+    required String kitchenStatus,
+  }) {
+    final startD = DateTime.parse(startDate);
+    final baseEndD = startD.add(Duration(days: durationDays - 1));
+    final effEndD = baseEndD.add(Duration(days: heldDates.length));
+    final today = DateTime.now();
+    final todayOnly = DateTime(today.year, today.month, today.day);
+    final holdSet = heldDates.toSet();
+
+    final cal = <CalendarDay>[];
+    int delivered = 0;
+    var cursor = startD;
+    while (!cursor.isAfter(effEndD)) {
+      final iso = DateFormat('yyyy-MM-dd').format(cursor);
+      final isHeld = holdSet.contains(iso);
+      final isBonus = cursor.isAfter(baseEndD);
+      String state;
+      if (isHeld) {
+        state = 'held';
+      } else if (cursor.isBefore(todayOnly)) {
+        state = 'delivered';
+        delivered++;
+      } else if (cursor.isAtSameMomentAs(todayOnly)) {
+        state = 'today';
+      } else if (isBonus) {
+        state = 'carried_forward';
+      } else {
+        state = 'scheduled';
+      }
+      cal.add(CalendarDay(
+        date: iso,
+        weekday: DateFormat('EEE').format(cursor),
+        dayNum: cursor.day,
+        state: state,
+        isHeld: isHeld,
+        isCarriedForward: isBonus,
+        canToggleHold: (planType == 'weekly' || planType == 'monthly') && !cursor.isBefore(todayOnly),
+      ));
+      cursor = cursor.add(const Duration(days: 1));
+    }
+
+    return SubscriptionRecord(
+      id: id,
+      userId: user?.id ?? 1,
+      userName: user?.name,
+      userPhone: user?.phone,
+      userAddress: user?.address,
+      planType: planType,
+      category: category,
+      nonVegType: nonVegType,
+      mealSlot: mealSlot,
+      startDate: startDate,
+      durationDays: durationDays,
+      baseEndDate: DateFormat('yyyy-MM-dd').format(baseEndD),
+      effectiveEndDate: DateFormat('yyyy-MM-dd').format(effEndD),
+      amountPaid: amountPaid,
+      paymentMethod: paymentMethod,
+      paymentRef: 'TM-LOCAL-$id',
+      status: 'active',
+      todayKitchenStatus: kitchenStatus,
+      heldDates: heldDates..sort(),
+      heldCount: heldDates.length,
+      deliveredCount: delivered,
+      remainingMeals: max(0, durationDays - delivered),
+      todayIsHeld: holdSet.contains(DateFormat('yyyy-MM-dd').format(todayOnly)),
+      calendarDays: cal,
+    );
+  }
+
+  Future<void> _saveLocalState() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (activeSubscription != null) {
+      await prefs.setString(
+        'tm_local_sub',
+        jsonEncode({
+          'id': activeSubscription!.id,
+          'planType': activeSubscription!.planType,
+          'category': activeSubscription!.category,
+          'nonVegType': activeSubscription!.nonVegType,
+          'mealSlot': activeSubscription!.mealSlot,
+          'startDate': activeSubscription!.startDate,
+          'durationDays': activeSubscription!.durationDays,
+          'heldDates': activeSubscription!.heldDates,
+          'amountPaid': activeSubscription!.amountPaid,
+          'paymentMethod': activeSubscription!.paymentMethod,
+          'kitchenStatus': activeSubscription!.todayKitchenStatus,
+        }),
+      );
+    }
+  }
+
+  Future<void> _loadLocalState(SharedPreferences prefs) async {
+    final raw = prefs.getString('tm_local_sub');
+    if (raw != null) {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      activeSubscription = _buildLocalSubscription(
+        id: (m['id'] as num).toInt(),
+        planType: m['planType'].toString(),
+        category: m['category'].toString(),
+        nonVegType: m['nonVegType'].toString(),
+        mealSlot: m['mealSlot'].toString(),
+        startDate: m['startDate'].toString(),
+        durationDays: (m['durationDays'] as num).toInt(),
+        heldDates: (m['heldDates'] as List<dynamic>).map((e) => e.toString()).toList(),
+        amountPaid: (m['amountPaid'] as num).toDouble(),
+        paymentMethod: m['paymentMethod'].toString(),
+        kitchenStatus: m['kitchenStatus'].toString(),
+      );
+    }
+    // Keep track of _localSubscribers to avoid unused warning
+    if (_localSubscribers.isEmpty && user != null) {
+      _localSubscribers.add(user!.toJson());
+    }
+  }
+
+  void _seedOfflineDefaults() {
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    menus = [
+      DailyMenu(
+        id: 1,
+        menuDate: today,
+        category: 'veg',
+        nonVegType: 'none',
+        mealSlot: 'lunch',
+        title: 'Royal Homestyle Veg Thali',
+        subtitle: 'Slow-simmered Dal Makhani, Paneer Lababdar, 3 Ghee Phulkas & Jeera Rice',
+        items: ['Paneer Lababdar (180g)', '24-Hr Slow Dal Makhani', '3 Ghee Phulkas', 'Jeera Basmati Rice', 'Mint Raita'],
+        calories: 640,
+        proteinG: 24,
+        carbsG: 78,
+        fatG: 22,
+        chefNote: 'Cold-pressed groundnut oil • Zero artificial colours',
+      ),
+      DailyMenu(
+        id: 2,
+        menuDate: today,
+        category: 'non_veg',
+        nonVegType: 'chicken',
+        mealSlot: 'lunch',
+        title: 'Pepper-Roast Chicken & Malabar Curry Meal',
+        subtitle: 'Tender boneless chicken curry, spiced roast chicken & herb rice',
+        items: ['Pepper Chicken Curry (200g)', '2 Whole-Wheat Parottas', 'Steamed Herb Rice', 'Pickled Onion Salad'],
+        calories: 720,
+        proteinG: 42,
+        carbsG: 68,
+        fatG: 24,
+        chefNote: 'Farm-fresh antibiotic-free chicken cuts',
+      ),
+      DailyMenu(
+        id: 3,
+        menuDate: today,
+        category: 'non_veg',
+        nonVegType: 'fish',
+        mealSlot: 'lunch',
+        title: 'Coastal Fresh Catch Fish Curry Thali',
+        subtitle: 'Fresh sear fish simmered in roasted coconut & kokum masala',
+        items: ['Fresh Catch Fish Curry (190g)', 'Crispy Tawa Fish Bite', 'Steamed Rice & 2 Phulkas', 'Raw Mango Slaw'],
+        calories: 670,
+        proteinG: 38,
+        carbsG: 64,
+        fatG: 22,
+        chefNote: 'Morning dock catch • Turmeric-lime marinated',
+      ),
+      DailyMenu(
+        id: 4,
+        menuDate: today,
+        category: 'non_veg',
+        nonVegType: 'eggs',
+        mealSlot: 'lunch',
+        title: 'Chettinad Double-Egg Masala Box',
+        subtitle: 'Roasted farm eggs in caramelized onion gravy with dal & phulkas',
+        items: ['2 Roasted Chettinad Egg Masala', 'Dal Fry & Jeera Rice', '3 Ghee Phulkas', 'Cucumber Salad'],
+        calories: 630,
+        proteinG: 28,
+        carbsG: 66,
+        fatG: 23,
+        chefNote: 'Free-range golden-yolk farm eggs',
+      ),
+      DailyMenu(
+        id: 5,
+        menuDate: today,
+        category: 'gym_veg',
+        nonVegType: 'none',
+        mealSlot: 'lunch',
+        title: 'Hypertrophy Paneer & Quinoa Power Bowl',
+        subtitle: '52g Complete Protein • Zero Refined Sugar • Extra Virgin Olive Oil',
+        items: ['200g Herb Tofu & Low-Fat Paneer', '120g Quinoa & Brown Rice', 'Edamame & Chickpea Stir-Fry', 'Steamed Broccoli'],
+        calories: 590,
+        proteinG: 52,
+        carbsG: 54,
+        fatG: 15,
+        chefNote: 'Macro-weighed to ±5g accuracy',
+      ),
+      DailyMenu(
+        id: 6,
+        menuDate: today,
+        category: 'gym_non_veg',
+        nonVegType: 'chicken',
+        mealSlot: 'lunch',
+        title: 'Lean Shred Grilled Chicken Macro Box',
+        subtitle: '62g Lean Protein • Char-grilled chicken breast, sweet potato & greens',
+        items: ['240g Peri-Peri Chicken Breast', '150g Sweet Potato & Quinoa', 'Asparagus & Broccoli', 'Chimichurri Dip'],
+        calories: 540,
+        proteinG: 62,
+        carbsG: 44,
+        fatG: 11,
+        chefNote: 'Zero seed oils • Air-roasted for clean gains',
+      ),
+      DailyMenu(
+        id: 7,
+        menuDate: today,
+        category: 'gym_non_veg',
+        nonVegType: 'fish',
+        mealSlot: 'lunch',
+        title: 'Omega-3 Fresh Grilled Fish Macro Plate',
+        subtitle: '54g Clean Protein • Lemon-herb fresh fillet with garlic greens',
+        items: ['220g Seared Fresh Fish Fillet', '140g Jasmine Brown Rice', 'Green Beans & Broccoli', 'Caper Yogurt Dip'],
+        calories: 510,
+        proteinG: 54,
+        carbsG: 42,
+        fatG: 13,
+        chefNote: 'Rich in EPA/DHA Omega-3s • Morning fresh catch',
+      ),
+      DailyMenu(
+        id: 8,
+        menuDate: today,
+        category: 'gym_non_veg',
+        nonVegType: 'eggs',
+        mealSlot: 'lunch',
+        title: 'Athlete Egg-White & Avocado Power Platter',
+        subtitle: '48g Bioavailable Protein • 6 egg whites, 2 whole eggs & multigrain',
+        items: ['6 Egg Whites + 2 Soft Eggs', 'Black Bean Quinoa Hash', 'Avocado Salsa & Spinach', '2 Multigrain Rotis'],
+        calories: 495,
+        proteinG: 48,
+        carbsG: 38,
+        fatG: 16,
+        chefNote: 'Rapid-absorption post-workout amino profile',
+      ),
+    ];
+
+    addons = [
+      AddonItem(id: 1, name: 'Grilled Chicken Boost (150g)', description: 'Char-grilled peri-peri chicken breast extra portion', categoryTag: 'High Protein', isNonVeg: true, nonVegType: 'chicken', price: 119, calories: 240, proteinG: 38, isAvailable: true),
+      AddonItem(id: 2, name: 'Farm Boiled Eggs (4 pcs)', description: 'Cracked black pepper & pink salt free-range eggs', categoryTag: 'Protein Add-on', isNonVeg: true, nonVegType: 'eggs', price: 59, calories: 280, proteinG: 24, isAvailable: true),
+      AddonItem(id: 3, name: 'Fresh Fish Cutlet (120g)', description: 'Pan-seared fresh catch fillet spiced with coastal herbs', categoryTag: 'Fresh Catch', isNonVeg: true, nonVegType: 'fish', price: 139, calories: 210, proteinG: 26, isAvailable: true),
+      AddonItem(id: 4, name: 'Tandoori Paneer Cubes (120g)', description: 'Low-fat malai paneer grilled with bell peppers', categoryTag: 'Veg Protein', isNonVeg: false, nonVegType: 'none', price: 99, calories: 220, proteinG: 21, isAvailable: true),
+      AddonItem(id: 5, name: 'Whey & Almond Cocoa Shake', description: '24g protein chilled almond milk recovery shake', categoryTag: 'Gym Recovery', isNonVeg: false, nonVegType: 'none', price: 129, calories: 190, proteinG: 24, isAvailable: true),
+      AddonItem(id: 6, name: 'Extra 2 Ghee Phulkas + Dal', description: 'Warm whole-wheat phulkas brushed with A2 cow ghee', categoryTag: 'Homestyle Extra', isNonVeg: false, nonVegType: 'none', price: 49, calories: 260, proteinG: 8, isAvailable: true),
+    ];
+
+    notifications = [
+      KitchenNotification(
+        id: 1,
+        title: "Today's Three Monkeys Kitchen Menu is Live!",
+        body: 'Fresh Veg, Non-Veg (Chicken/Fresh Fish/Eggs) & Gym Macro Bowls are ready. Book add-ons before 11:00 AM!',
+        notifType: 'menu',
+        category: 'all',
+        createdAt: DateTime.now().toIso8601String(),
+      ),
+    ];
+  }
+}

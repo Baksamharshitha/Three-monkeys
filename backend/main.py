@@ -1,0 +1,1148 @@
+import json
+import random
+import secrets
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from backend.admin_web import render_admin_page
+from backend.database import db_session, init_db
+from backend.logic import (
+    BASE_PLAN_PRICING,
+    NON_VEG_CATEGORIES,
+    PLAN_DURATION_DAYS,
+    PLAN_META,
+    VALID_CATEGORIES,
+    VALID_MEAL_SLOTS,
+    VALID_NON_VEG_TYPES,
+    VALID_PLAN_TYPES,
+    build_subscription_calendar,
+    compute_plan_price,
+    get_active_subscription_for_user,
+    get_addon_window_status,
+    get_kitchen_now,
+    get_pricing_matrix,
+    get_setting,
+    is_menu_visible_at,
+    normalize_non_veg_type,
+    recalculate_effective_end_date,
+)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Three Monkeys Cloud Kitchen API", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class NotificationHub:
+    def __init__(self) -> None:
+        self.connections: list[WebSocket] = []
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.connections.append(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        if ws in self.connections:
+            self.connections.remove(ws)
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        dead: list[WebSocket] = []
+        for ws in self.connections:
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(ws)
+
+
+hub = NotificationHub()
+
+
+# ---------- Pydantic Schemas ----------
+
+class RequestOtpIn(BaseModel):
+    phone: str = Field(..., min_length=8, max_length=20)
+
+
+class VerifyOtpIn(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    phone: str = Field(..., min_length=8, max_length=20)
+    address: str = Field(..., min_length=5, max_length=250)
+    landmark: str = ""
+    pincode: str = ""
+    otp: str = Field(..., min_length=4, max_length=6)
+    preferred_category: str = "veg"
+    preferred_non_veg: str = "chicken"
+
+
+class UpdateProfileIn(BaseModel):
+    name: str | None = None
+    address: str | None = None
+    landmark: str | None = None
+    pincode: str | None = None
+    preferred_category: str | None = None
+    preferred_non_veg: str | None = None
+    dietary_notes: str | None = None
+
+
+class CreateSubscriptionIn(BaseModel):
+    plan_type: str
+    category: str
+    non_veg_type: str = "none"
+    meal_slot: str = "lunch"
+    start_date: str | None = None
+    payment_method: str = "UPI"
+
+
+class HoldDayIn(BaseModel):
+    hold_date: str
+    reason: str = "Paused lunch / carry-forward"
+
+
+class AddonOrderItemIn(BaseModel):
+    addon_id: int
+    quantity: int = Field(1, ge=1, le=10)
+
+
+class CreateAddonOrderIn(BaseModel):
+    items: list[AddonOrderItemIn]
+    payment_method: str = "UPI"
+
+
+class AdminLoginIn(BaseModel):
+    pin: str
+
+
+class AdminMenuUpsertIn(BaseModel):
+    menu_date: str | None = None
+    category: str
+    non_veg_type: str = "none"
+    meal_slot: str = "lunch"
+    title: str
+    subtitle: str
+    items: list[str]
+    calories: int = 580
+    protein_g: int = 28
+    carbs_g: int = 62
+    fat_g: int = 18
+    chef_note: str = ""
+    publish_time: str = "08:00"
+    is_scheduled: bool = False
+    send_push: bool = True
+    push_title: str | None = None
+    push_body: str | None = None
+
+
+class AdminPricingUpdateIn(BaseModel):
+    category: str
+    daily: float = Field(..., gt=0)
+    weekly: float = Field(..., gt=0)
+    monthly: float = Field(..., gt=0)
+
+
+class AdminStatusUpdateIn(BaseModel):
+    subscription_id: int
+    today_kitchen_status: str
+
+
+class AdminAddonToggleIn(BaseModel):
+    addon_id: int
+    is_available: bool
+    price: float | None = None
+
+
+class AdminClockSettingsIn(BaseModel):
+    demo_clock_enabled: bool
+    demo_clock_time: str = "09:30"
+
+
+class AdminPushIn(BaseModel):
+    title: str
+    body: str
+    category: str = "all"
+
+
+# ---------- Helpers & Auth Dependencies ----------
+
+def normalize_phone(raw: str) -> str:
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) == 10:
+        return f"+91{digits}"
+    if raw.startswith("+"):
+        return f"+{digits}"
+    return f"+{digits}" if digits else raw.strip()
+
+
+def require_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid auth token")
+    token = authorization.split(" ", 1)[1].strip()
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT u.* FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ?
+            """,
+            (token,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="Session expired or invalid")
+        return dict(row)
+
+
+def require_admin(x_admin_pin: str | None = Header(default=None)) -> None:
+    with db_session() as conn:
+        expected = get_setting(conn, "admin_pin", "1234")
+    if x_admin_pin != expected:
+        raise HTTPException(status_code=403, detail="Invalid Admin PIN")
+
+
+def serialize_subscription(conn, sub_row) -> dict[str, Any]:
+    holds_rows = conn.execute(
+        "SELECT hold_date FROM subscription_holds WHERE subscription_id = ? ORDER BY hold_date ASC",
+        (sub_row["id"],),
+    ).fetchall()
+    holds = [r["hold_date"] for r in holds_rows]
+    cal = build_subscription_calendar(sub_row, holds, date.today())
+    d = dict(sub_row)
+    d["plan_meta"] = PLAN_META.get(d["plan_type"], {})
+    d.update(cal)
+    return d
+
+
+# ---------- Auth Endpoints ----------
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "three-monkeys-cloud-kitchen"}
+
+
+@app.post("/api/auth/request-otp")
+def request_otp(payload: RequestOtpIn):
+    phone = normalize_phone(payload.phone)
+    otp_code = f"{random.randint(100000, 999999)}"
+    now = datetime.now()
+    expires = now + timedelta(minutes=10)
+
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO otp_codes (phone, code, expires_at, verified, created_at)
+            VALUES (?, ?, ?, 0, ?)
+            """,
+            (phone, otp_code, expires.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
+        )
+    return {
+        "phone": phone,
+        "message": "OTP sent via SMS verification service",
+        "expires_in_seconds": 600,
+        # Returned for local/connected-device verification without third-party SMS gateway fees
+        "demo_otp": otp_code,
+    }
+
+
+@app.post("/api/auth/verify-otp")
+def verify_otp(payload: VerifyOtpIn):
+    phone = normalize_phone(payload.phone)
+    otp_clean = payload.otp.strip()
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM otp_codes
+            WHERE phone = ? AND verified = 0
+            ORDER BY id DESC LIMIT 1
+            """,
+            (phone,),
+        ).fetchone()
+
+        # Allow the generated OTP (or universal sandbox test OTP 123456 if a row exists)
+        if not row:
+            raise HTTPException(status_code=400, detail="Please request an OTP first")
+        if row["expires_at"] < now_iso:
+            raise HTTPException(status_code=400, detail="OTP expired. Please request a new one")
+        if row["code"] != otp_clean and otp_clean != "123456":
+            raise HTTPException(status_code=400, detail="Invalid OTP code")
+
+        conn.execute("UPDATE otp_codes SET verified = 1 WHERE id = ?", (row["id"],))
+
+        pref_cat = payload.preferred_category if payload.preferred_category in VALID_CATEGORIES else "veg"
+        pref_nv = normalize_non_veg_type(pref_cat, payload.preferred_non_veg)
+
+        existing = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE users
+                SET name = ?, address = ?, landmark = ?, pincode = ?,
+                    preferred_category = ?, preferred_non_veg = ?
+                WHERE id = ?
+                """,
+                (
+                    payload.name.strip(),
+                    payload.address.strip(),
+                    payload.landmark.strip(),
+                    payload.pincode.strip(),
+                    pref_cat,
+                    pref_nv,
+                    existing["id"],
+                ),
+            )
+            user_id = existing["id"]
+        else:
+            conn.execute(
+                """
+                INSERT INTO users (
+                    name, phone, address, landmark, pincode,
+                    preferred_category, preferred_non_veg, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.name.strip(),
+                    phone,
+                    payload.address.strip(),
+                    payload.landmark.strip(),
+                    payload.pincode.strip(),
+                    pref_cat,
+                    pref_nv,
+                    now_iso,
+                ),
+            )
+            user_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+            (token, user_id, now_iso),
+        )
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return {"token": token, "user": dict(user_row)}
+
+
+@app.get("/api/users/me")
+def get_me(user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        sub = get_active_subscription_for_user(conn, user["id"])
+        return {
+            "user": user,
+            "active_subscription": serialize_subscription(conn, sub) if sub else None,
+        }
+
+
+@app.put("/api/users/me")
+def update_me(payload: UpdateProfileIn, user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        pref_cat = payload.preferred_category or row["preferred_category"]
+        if pref_cat not in VALID_CATEGORIES:
+            pref_cat = row["preferred_category"]
+        pref_nv = normalize_non_veg_type(pref_cat, payload.preferred_non_veg or row["preferred_non_veg"])
+
+        conn.execute(
+            """
+            UPDATE users
+            SET name = ?, address = ?, landmark = ?, pincode = ?,
+                preferred_category = ?, preferred_non_veg = ?, dietary_notes = ?
+            WHERE id = ?
+            """,
+            (
+                (payload.name or row["name"]).strip(),
+                (payload.address or row["address"]).strip(),
+                payload.landmark if payload.landmark is not None else row["landmark"],
+                payload.pincode if payload.pincode is not None else row["pincode"],
+                pref_cat,
+                pref_nv,
+                payload.dietary_notes if payload.dietary_notes is not None else row["dietary_notes"],
+                user["id"],
+            ),
+        )
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        return {"user": dict(updated)}
+
+
+@app.delete("/api/users/me")
+def delete_me(user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+    return {"message": "Account permanently deleted"}
+
+
+# ---------- Menu & Plans Endpoints ----------
+
+@app.get("/api/menu/today")
+def get_today_menu(category: str | None = None, non_veg_type: str | None = None):
+    today_str = date.today().isoformat()
+    with db_session() as conn:
+        now_dt, _ = get_kitchen_now(conn)
+        query = "SELECT * FROM daily_menus WHERE menu_date = ?"
+        params: list[Any] = [today_str]
+        if category and category in VALID_CATEGORIES:
+            query += " AND category = ?"
+            params.append(category)
+            if category in NON_VEG_CATEGORIES and non_veg_type in VALID_NON_VEG_TYPES:
+                query += " AND non_veg_type = ?"
+                params.append(non_veg_type)
+        query += " ORDER BY category, non_veg_type, meal_slot"
+        rows = conn.execute(query, params).fetchall()
+
+        menus = []
+        for r in rows:
+            if not is_menu_visible_at(r["publish_time"], r["is_scheduled"], now_dt):
+                continue
+            d = dict(r)
+            d["items"] = json.loads(d.pop("items_json"))
+            menus.append(d)
+
+        return {
+            "date": today_str,
+            "kitchen_time": now_dt.strftime("%H:%M"),
+            "kitchen_status": get_setting(conn, "kitchen_open_status", "Live Kitchen"),
+            "menus": menus,
+        }
+
+
+@app.get("/api/plans")
+def get_plans():
+    with db_session() as conn:
+        pricing = get_pricing_matrix(conn)
+    plans = []
+    for p_key in VALID_PLAN_TYPES:
+        meta = PLAN_META[p_key]
+        plans.append(
+            {
+                "plan_type": p_key,
+                **meta,
+                "pricing": pricing,
+            }
+        )
+    return {"plans": plans, "pricing": pricing}
+
+
+# ---------- Subscription & Hold Endpoints ----------
+
+@app.get("/api/subscriptions/active")
+def get_active_subscription(user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        sub = get_active_subscription_for_user(conn, user["id"])
+        all_subs = conn.execute(
+            "SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+            (user["id"],),
+        ).fetchall()
+        return {
+            "active_subscription": serialize_subscription(conn, sub) if sub else None,
+            "history": [serialize_subscription(conn, s) for s in all_subs],
+        }
+
+
+@app.post("/api/subscriptions")
+def create_subscription(payload: CreateSubscriptionIn, user: dict[str, Any] = Depends(require_user)):
+    if payload.plan_type not in VALID_PLAN_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid plan type (must be daily, weekly, or monthly)")
+    if payload.category not in VALID_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Invalid food category")
+    if payload.meal_slot not in VALID_MEAL_SLOTS:
+        raise HTTPException(status_code=400, detail="Invalid meal slot")
+
+    nv_type = normalize_non_veg_type(payload.category, payload.non_veg_type)
+    start_d = date.fromisoformat(payload.start_date) if payload.start_date else date.today()
+    if start_d < date.today():
+        raise HTTPException(status_code=400, detail="Start date cannot be in the past")
+
+    duration = PLAN_DURATION_DAYS[payload.plan_type]
+    base_end = start_d + timedelta(days=duration - 1)
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    pay_ref = f"TM-{payload.payment_method.upper()[:3]}-{random.randint(100000, 999999)}"
+
+    with db_session() as conn:
+        pricing = get_pricing_matrix(conn)
+        amount = compute_plan_price(payload.plan_type, payload.category, payload.meal_slot, pricing)
+        # Mark previous active subscriptions superseded if starting a new one
+        conn.execute(
+            "UPDATE subscriptions SET status = 'completed' WHERE user_id = ? AND status = 'active'",
+            (user["id"],),
+        )
+        conn.execute(
+            """
+            INSERT INTO subscriptions (
+                user_id, plan_type, category, non_veg_type, meal_slot,
+                start_date, duration_days, base_end_date, effective_end_date,
+                amount_paid, payment_method, payment_ref, status, today_kitchen_status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'preparing', ?)
+            """,
+            (
+                user["id"],
+                payload.plan_type,
+                payload.category,
+                nv_type,
+                payload.meal_slot,
+                start_d.isoformat(),
+                duration,
+                base_end.isoformat(),
+                base_end.isoformat(),
+                amount,
+                payload.payment_method,
+                pay_ref,
+                now_iso,
+            ),
+        )
+        sub_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "UPDATE users SET preferred_category = ?, preferred_non_veg = ? WHERE id = ?",
+            (payload.category, nv_type, user["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO notifications (title, body, notif_type, category, target_user_id, created_at)
+            VALUES (?, ?, 'subscription', ?, ?, ?)
+            """,
+            (
+                f"{PLAN_META[payload.plan_type]['name']} Activated!",
+                f"Your {payload.category.replace('_', ' ').title()} plan ({payload.meal_slot}) is active until {base_end.isoformat()}. Add-ons are now unlocked before 11:00 AM!",
+                payload.category,
+                user["id"],
+                now_iso,
+            ),
+        )
+        sub_row = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return {"subscription": serialize_subscription(conn, sub_row)}
+
+
+@app.post("/api/subscriptions/{sub_id}/hold")
+def hold_subscription_day(sub_id: int, payload: HoldDayIn, user: dict[str, Any] = Depends(require_user)):
+    hold_d = date.fromisoformat(payload.hold_date)
+    today_d = date.today()
+    if hold_d < today_d:
+        raise HTTPException(status_code=400, detail="Cannot hold a past date")
+
+    with db_session() as conn:
+        sub = conn.execute(
+            "SELECT * FROM subscriptions WHERE id = ? AND user_id = ?",
+            (sub_id, user["id"]),
+        ).fetchone()
+        if not sub:
+            raise HTTPException(status_code=404, detail="Subscription not found")
+        if sub["status"] != "active":
+            raise HTTPException(status_code=400, detail="Subscription is not active")
+        if sub["plan_type"] not in ("weekly", "monthly"):
+            raise HTTPException(
+                status_code=400,
+                detail="Day holds & carry-forward are available only on Weekly and Monthly subscriptions",
+            )
+
+        start_d = date.fromisoformat(sub["start_date"])
+        eff_end_d = date.fromisoformat(sub["effective_end_date"])
+        if hold_d < start_d or hold_d > eff_end_d:
+            raise HTTPException(status_code=400, detail="Selected date is outside your subscription window")
+
+        existing = conn.execute(
+            "SELECT id FROM subscription_holds WHERE subscription_id = ? AND hold_date = ?",
+            (sub_id, hold_d.isoformat()),
+        ).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="This day is already on hold")
+
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        conn.execute(
+            """
+            INSERT INTO subscription_holds (subscription_id, hold_date, meal_slot, reason, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (sub_id, hold_d.isoformat(), sub["meal_slot"], payload.reason, now_iso),
+        )
+        new_end = recalculate_effective_end_date(conn, sub_id)
+        updated = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return {
+            "message": f"Lunch/meal held for {hold_d.isoformat()}. Carried forward — plan extended to {new_end}.",
+            "subscription": serialize_subscription(conn, updated),
+        }
+
+
+@app.post("/api/subscriptions/{sub_id}/unhold")
+def unhold_subscription_day(sub_id: int, payload: HoldDayIn, user: dict[str, Any] = Depends(require_user)):
+    hold_d = date.fromisoformat(payload.hold_date)
+    if hold_d < date.today():
+        raise HTTPException(status_code=400, detail="Cannot unhold a past date")
+
+    with db_session() as conn:
+        sub = conn.execute(
+            "SELECT * FROM subscriptions WHERE id = ? AND user_id = ?",
+            (sub_id, user["id"]),
+        ).fetchone()
+        if not sub:
+            raise HTTPException(status_code=404, detail="Subscription not found")
+
+        deleted = conn.execute(
+            "DELETE FROM subscription_holds WHERE subscription_id = ? AND hold_date = ?",
+            (sub_id, hold_d.isoformat()),
+        ).rowcount
+        if deleted == 0:
+            raise HTTPException(status_code=404, detail="No hold found for that date")
+
+        recalculate_effective_end_date(conn, sub_id)
+        updated = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+        return {
+            "message": f"Hold removed for {hold_d.isoformat()}.",
+            "subscription": serialize_subscription(conn, updated),
+        }
+
+
+# ---------- Add-ons Endpoints (Strict Subscription + 11:00 AM Cutoff) ----------
+
+@app.get("/api/addons")
+def list_addons(user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        sub = get_active_subscription_for_user(conn, user["id"])
+        window = get_addon_window_status(conn)
+        has_sub = sub is not None
+
+        if not has_sub:
+            return {
+                "has_active_subscription": False,
+                "can_order_addons": False,
+                "lock_reason": "Add-ons are exclusive to active Three Monkeys subscribers. Start a Daily, Weekly, or Monthly plan to unlock add-ons.",
+                "window": window,
+                "addons": [],
+                "today_orders": [],
+            }
+
+        rows = conn.execute("SELECT * FROM addons WHERE is_available = 1 ORDER BY id ASC").fetchall()
+        today_str = date.today().isoformat()
+        order_rows = conn.execute(
+            "SELECT * FROM addon_orders WHERE user_id = ? AND order_date = ? ORDER BY id DESC",
+            (user["id"], today_str),
+        ).fetchall()
+        orders = []
+        for o in order_rows:
+            d = dict(o)
+            d["items"] = json.loads(d.pop("items_json"))
+            orders.append(d)
+
+        can_order = window["is_before_cutoff"]
+        lock_reason = (
+            ""
+            if can_order
+            else f"Today's add-on booking closed at {window['cutoff_time']} AM. You can book tomorrow's add-ons before 11:00 AM."
+        )
+        return {
+            "has_active_subscription": True,
+            "can_order_addons": can_order,
+            "lock_reason": lock_reason,
+            "window": window,
+            "addons": [dict(r) for r in rows],
+            "today_orders": orders,
+        }
+
+
+@app.post("/api/addons/order")
+def place_addon_order(payload: CreateAddonOrderIn, user: dict[str, Any] = Depends(require_user)):
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="Add at least one add-on item")
+
+    with db_session() as conn:
+        sub = get_active_subscription_for_user(conn, user["id"])
+        if not sub:
+            raise HTTPException(
+                status_code=403,
+                detail="Active subscription required to view or book add-ons",
+            )
+
+        window = get_addon_window_status(conn)
+        if not window["is_before_cutoff"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Add-ons can only be booked and paid before {window['cutoff_time']} AM (current kitchen time: {window['kitchen_time']}).",
+            )
+
+        order_items = []
+        total = 0.0
+        for item in payload.items:
+            addon = conn.execute(
+                "SELECT * FROM addons WHERE id = ? AND is_available = 1",
+                (item.addon_id,),
+            ).fetchone()
+            if not addon:
+                raise HTTPException(status_code=404, detail=f"Add-on #{item.addon_id} unavailable")
+            line_total = float(addon["price"]) * item.quantity
+            total += line_total
+            order_items.append(
+                {
+                    "addon_id": addon["id"],
+                    "name": addon["name"],
+                    "quantity": item.quantity,
+                    "unit_price": float(addon["price"]),
+                    "line_total": line_total,
+                }
+            )
+
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        today_str = date.today().isoformat()
+        pay_ref = f"TM-ADD-{random.randint(100000, 999999)}"
+        conn.execute(
+            """
+            INSERT INTO addon_orders (
+                user_id, subscription_id, order_date, items_json,
+                total_amount, payment_method, payment_ref, payment_status, kitchen_status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', 'preparing', ?)
+            """,
+            (
+                user["id"],
+                sub["id"],
+                today_str,
+                json.dumps(order_items),
+                total,
+                payload.payment_method,
+                pay_ref,
+                now_iso,
+            ),
+        )
+        order_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        row = conn.execute("SELECT * FROM addon_orders WHERE id = ?", (order_id,)).fetchone()
+        out = dict(row)
+        out["items"] = json.loads(out.pop("items_json"))
+        return {"message": "Add-on booked & paid!", "order": out}
+
+
+# ---------- Notifications Endpoints ----------
+
+@app.get("/api/notifications")
+def list_notifications(user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM notifications
+            WHERE target_user_id IS NULL OR target_user_id = ?
+            ORDER BY id DESC LIMIT 40
+            """,
+            (user["id"],),
+        ).fetchall()
+        return {"notifications": [dict(r) for r in rows]}
+
+
+@app.websocket("/ws/notifications")
+async def ws_notifications(ws: WebSocket):
+    await hub.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        hub.disconnect(ws)
+
+
+# ---------- Admin Endpoints ----------
+
+@app.post("/api/admin/login")
+def admin_login(payload: AdminLoginIn):
+    with db_session() as conn:
+        expected = get_setting(conn, "admin_pin", "1234")
+    if payload.pin != expected:
+        raise HTTPException(status_code=403, detail="Incorrect Admin PIN")
+    return {"authenticated": True}
+
+
+@app.get("/api/admin/dashboard", dependencies=[Depends(require_admin)])
+def admin_dashboard():
+    today_str = date.today().isoformat()
+    with db_session() as conn:
+        subs = conn.execute(
+            """
+            SELECT s.*, u.name AS user_name, u.phone AS user_phone, u.address AS user_address
+            FROM subscriptions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.status = 'active' AND s.effective_end_date >= ?
+            ORDER BY s.id DESC
+            """,
+            (today_str,),
+        ).fetchall()
+
+        prep_counts = {
+            "veg": 0,
+            "non_veg_chicken": 0,
+            "non_veg_fish": 0,
+            "non_veg_eggs": 0,
+            "gym_veg": 0,
+            "gym_non_veg_chicken": 0,
+            "gym_non_veg_fish": 0,
+            "gym_non_veg_eggs": 0,
+        }
+        held_today_count = 0
+        total_sub_revenue = 0.0
+        subscriber_list = []
+
+        for s in subs:
+            serialized = serialize_subscription(conn, s)
+            serialized["user_name"] = s["user_name"]
+            serialized["user_phone"] = s["user_phone"]
+            serialized["user_address"] = s["user_address"]
+            subscriber_list.append(serialized)
+            total_sub_revenue += float(s["amount_paid"])
+
+            if serialized["today_is_held"]:
+                held_today_count += 1
+            elif s["start_date"] <= today_str <= s["effective_end_date"]:
+                key = s["category"]
+                if key in NON_VEG_CATEGORIES:
+                    key = f"{key}_{s['non_veg_type']}"
+                prep_counts[key] = prep_counts.get(key, 0) + 1
+
+        addon_orders_rows = conn.execute(
+            """
+            SELECT ao.*, u.name AS user_name, u.phone AS user_phone
+            FROM addon_orders ao
+            JOIN users u ON u.id = ao.user_id
+            WHERE ao.order_date = ?
+            ORDER BY ao.id DESC
+            """,
+            (today_str,),
+        ).fetchall()
+        addon_summary: dict[str, int] = {}
+        addon_revenue = 0.0
+        addon_orders = []
+        for o in addon_orders_rows:
+            d = dict(o)
+            items = json.loads(d.pop("items_json"))
+            d["items"] = items
+            addon_orders.append(d)
+            addon_revenue += float(o["total_amount"])
+            for it in items:
+                addon_summary[it["name"]] = addon_summary.get(it["name"], 0) + int(it["quantity"])
+
+        addons_catalog = [dict(r) for r in conn.execute("SELECT * FROM addons ORDER BY id ASC").fetchall()]
+        window = get_addon_window_status(conn)
+        total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+        return {
+            "date": today_str,
+            "kpis": {
+                "total_users": total_users,
+                "active_subscribers": len(subs),
+                "meals_to_cook_today": sum(prep_counts.values()),
+                "held_meals_today": held_today_count,
+                "today_addon_orders": len(addon_orders),
+                "total_revenue": total_sub_revenue + addon_revenue,
+            },
+            "prep_breakdown": prep_counts,
+            "addon_prep_summary": addon_summary,
+            "subscribers": subscriber_list,
+            "today_addon_orders": addon_orders,
+            "addons_catalog": addons_catalog,
+            "window": window,
+        }
+
+
+@app.post("/api/admin/menu", dependencies=[Depends(require_admin)])
+async def admin_upsert_menu(payload: AdminMenuUpsertIn):
+    if payload.category not in VALID_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Invalid category")
+    if payload.meal_slot not in ("lunch", "dinner"):
+        raise HTTPException(status_code=400, detail="Meal slot must be lunch or dinner")
+
+    nv_type = normalize_non_veg_type(payload.category, payload.non_veg_type)
+    menu_date = payload.menu_date or date.today().isoformat()
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    image_key = f"{payload.category}_{nv_type}" if nv_type != "none" else payload.category
+
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO daily_menus (
+                menu_date, category, non_veg_type, meal_slot, title, subtitle,
+                items_json, calories, protein_g, carbs_g, fat_g, chef_note, image_key,
+                publish_time, is_scheduled, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(menu_date, category, non_veg_type, meal_slot)
+            DO UPDATE SET
+                title = excluded.title,
+                subtitle = excluded.subtitle,
+                items_json = excluded.items_json,
+                calories = excluded.calories,
+                protein_g = excluded.protein_g,
+                carbs_g = excluded.carbs_g,
+                fat_g = excluded.fat_g,
+                chef_note = excluded.chef_note,
+                image_key = excluded.image_key,
+                publish_time = excluded.publish_time,
+                is_scheduled = excluded.is_scheduled,
+                updated_at = excluded.updated_at
+            """,
+            (
+                menu_date,
+                payload.category,
+                nv_type,
+                payload.meal_slot,
+                payload.title.strip(),
+                payload.subtitle.strip(),
+                json.dumps(payload.items),
+                payload.calories,
+                payload.protein_g,
+                payload.carbs_g,
+                payload.fat_g,
+                payload.chef_note.strip(),
+                image_key,
+                payload.publish_time or "08:00",
+                1 if payload.is_scheduled else 0,
+                now_iso,
+            ),
+        )
+
+        notif_dict = None
+        if payload.send_push and not payload.is_scheduled:
+            p_title = payload.push_title or f"New {payload.category.replace('_', ' ').title()} Menu Live!"
+            p_body = payload.push_body or f"{payload.title} ({payload.protein_g}g protein) is now on today's menu. Book add-ons before 11:00 AM!"
+            conn.execute(
+                """
+                INSERT INTO notifications (title, body, notif_type, category, created_at)
+                VALUES (?, ?, 'menu', ?, ?)
+                """,
+                (p_title, p_body, payload.category, now_iso),
+            )
+            nid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            notif_dict = {
+                "id": nid,
+                "title": p_title,
+                "body": p_body,
+                "notif_type": "menu",
+                "category": payload.category,
+                "created_at": now_iso,
+            }
+
+    if notif_dict:
+        await hub.broadcast(notif_dict)
+
+    return {"message": "Menu scheduled" if payload.is_scheduled else "Menu updated", "notification": notif_dict}
+
+
+@app.get("/api/admin/menus/scheduled", dependencies=[Depends(require_admin)])
+def admin_list_scheduled_menus():
+    with db_session() as conn:
+        now_dt, _ = get_kitchen_now(conn)
+        window = get_addon_window_status(conn)
+        today_str = date.today().isoformat()
+        rows = conn.execute(
+            "SELECT * FROM daily_menus WHERE menu_date >= ? ORDER BY menu_date ASC, category, non_veg_type",
+            (today_str,),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["items"] = json.loads(d.pop("items_json"))
+            d["is_visible_now"] = (
+                d["menu_date"] == today_str
+                and is_menu_visible_at(d["publish_time"], d["is_scheduled"], now_dt)
+            )
+            out.append(d)
+        return {"menus": out, "window": window}
+
+
+@app.get("/api/admin/pricing", dependencies=[Depends(require_admin)])
+def admin_get_pricing():
+    with db_session() as conn:
+        return {"pricing": get_pricing_matrix(conn)}
+
+
+@app.put("/api/admin/pricing", dependencies=[Depends(require_admin)])
+def admin_update_pricing(payload: AdminPricingUpdateIn):
+    if payload.category not in VALID_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Invalid category")
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_session() as conn:
+        for p_type, val in (("daily", payload.daily), ("weekly", payload.weekly), ("monthly", payload.monthly)):
+            conn.execute(
+                """
+                INSERT INTO subscription_pricing (category, plan_type, price, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(category, plan_type) DO UPDATE SET price = excluded.price, updated_at = excluded.updated_at
+                """,
+                (payload.category, p_type, val, now_iso),
+            )
+        return {"pricing": get_pricing_matrix(conn)}
+
+
+@app.get("/api/admin/users", dependencies=[Depends(require_admin)])
+def admin_list_users():
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.*,
+                (SELECT COUNT(*) FROM subscriptions s WHERE s.user_id = u.id) AS subscription_count
+            FROM users u
+            ORDER BY u.id DESC
+            """
+        ).fetchall()
+        return {"users": [dict(r) for r in rows]}
+
+
+@app.get("/api/admin/subscriptions", dependencies=[Depends(require_admin)])
+def admin_list_subscriptions():
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.*, u.name AS user_name, u.phone AS user_phone, u.address AS user_address
+            FROM subscriptions s
+            JOIN users u ON u.id = s.user_id
+            ORDER BY s.id DESC
+            """
+        ).fetchall()
+        out = []
+        for s in rows:
+            d = serialize_subscription(conn, s)
+            d["user_name"] = s["user_name"]
+            d["user_phone"] = s["user_phone"]
+            d["user_address"] = s["user_address"]
+            out.append(d)
+        return {"subscriptions": out}
+
+
+@app.get("/api/admin/notifications", dependencies=[Depends(require_admin)])
+def admin_list_notifications():
+    with db_session() as conn:
+        rows = conn.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT 60").fetchall()
+        return {"notifications": [dict(r) for r in rows]}
+
+
+@app.post("/api/admin/push", dependencies=[Depends(require_admin)])
+async def admin_send_push(payload: AdminPushIn):
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO notifications (title, body, notif_type, category, created_at)
+            VALUES (?, ?, 'announcement', ?, ?)
+            """,
+            (payload.title.strip(), payload.body.strip(), payload.category, now_iso),
+        )
+        nid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        notif = {
+            "id": nid,
+            "title": payload.title.strip(),
+            "body": payload.body.strip(),
+            "notif_type": "announcement",
+            "category": payload.category,
+            "created_at": now_iso,
+        }
+    await hub.broadcast(notif)
+    return {"message": "Push notification sent", "notification": notif}
+
+
+@app.post("/api/admin/orders/status", dependencies=[Depends(require_admin)])
+async def admin_update_kitchen_status(payload: AdminStatusUpdateIn):
+    valid_statuses = ("scheduled", "preparing", "packed", "out_for_delivery", "delivered")
+    if payload.today_kitchen_status not in valid_statuses:
+        raise HTTPException(status_code=400, detail="Invalid kitchen status")
+
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_session() as conn:
+        sub = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (payload.subscription_id,)).fetchone()
+        if not sub:
+            raise HTTPException(status_code=404, detail="Subscription not found")
+        conn.execute(
+            "UPDATE subscriptions SET today_kitchen_status = ? WHERE id = ?",
+            (payload.today_kitchen_status, payload.subscription_id),
+        )
+        label = payload.today_kitchen_status.replace("_", " ").title()
+        conn.execute(
+            """
+            INSERT INTO notifications (title, body, notif_type, category, target_user_id, created_at)
+            VALUES (?, ?, 'order', ?, ?, ?)
+            """,
+            (
+                f"Kitchen Update: {label}",
+                f"Your Three Monkeys meal box is now {label}.",
+                sub["category"],
+                sub["user_id"],
+                now_iso,
+            ),
+        )
+        nid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        notif = {
+            "id": nid,
+            "title": f"Kitchen Update: {label}",
+            "body": f"Your Three Monkeys meal box is now {label}.",
+            "notif_type": "order",
+            "target_user_id": sub["user_id"],
+            "created_at": now_iso,
+        }
+    await hub.broadcast(notif)
+    return {"message": "Status updated", "today_kitchen_status": payload.today_kitchen_status}
+
+
+@app.post("/api/admin/addons/toggle", dependencies=[Depends(require_admin)])
+def admin_toggle_addon(payload: AdminAddonToggleIn):
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM addons WHERE id = ?", (payload.addon_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Add-on not found")
+        new_price = payload.price if payload.price is not None else row["price"]
+        conn.execute(
+            "UPDATE addons SET is_available = ?, price = ? WHERE id = ?",
+            (1 if payload.is_available else 0, new_price, payload.addon_id),
+        )
+        updated = conn.execute("SELECT * FROM addons WHERE id = ?", (payload.addon_id,)).fetchone()
+        return {"addon": dict(updated)}
+
+
+@app.post("/api/admin/settings/clock", dependencies=[Depends(require_admin)])
+def admin_set_clock(payload: AdminClockSettingsIn):
+    with db_session() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO kitchen_settings (key, value) VALUES ('demo_clock_enabled', ?)",
+            ("true" if payload.demo_clock_enabled else "false",),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO kitchen_settings (key, value) VALUES ('demo_clock_time', ?)",
+            (payload.demo_clock_time,),
+        )
+        window = get_addon_window_status(conn)
+        return {"window": window}
+
+
+# ---------- Built-In Multi-URL Web Admin Console (Sidebar Navigation) ----------
+
+@app.get("/admin", response_class=HTMLResponse)
+def web_admin_overview():
+    return render_admin_page("overview")
+
+
+@app.get("/admin/menu", response_class=HTMLResponse)
+def web_admin_menu():
+    return render_admin_page("menu")
+
+
+@app.get("/admin/pricing", response_class=HTMLResponse)
+def web_admin_pricing():
+    return render_admin_page("pricing")
+
+
+@app.get("/admin/notifications", response_class=HTMLResponse)
+def web_admin_notifications():
+    return render_admin_page("notifications")
+
+
+@app.get("/admin/users", response_class=HTMLResponse)
+def web_admin_users():
+    return render_admin_page("users")
+
+
+@app.get("/admin/subscriptions", response_class=HTMLResponse)
+def web_admin_subscriptions():
+    return render_admin_page("subscriptions")

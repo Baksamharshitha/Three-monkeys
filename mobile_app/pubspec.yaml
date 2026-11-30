@@ -1,0 +1,33 @@
+name: three_monkeys
+description: "Three Monkeys Cloud Kitchen - Fresh Veg, Non-Veg & Gym High-Protein Meal Subscriptions."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  google_fonts: ^6.2.1
+  http: ^1.2.2
+  intl: ^0.19.0
+  shared_preferences: ^2.3.3
+  web_socket_channel: ^3.0.1
+  flutter_local_notifications: ^18.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/veg_thali.jpg
+    - assets/images/non_veg_chicken.jpg
+    - assets/images/non_veg_fish.jpg
+    - assets/images/non_veg_eggs.jpg
+    - assets/images/gym_veg.jpg
+    - assets/images/gym_non_veg.jpg
