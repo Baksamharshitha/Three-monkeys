@@ -25,7 +25,12 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/images/app_logo_full.png
+    - assets/images/app_logo_icon.png
+    - assets/images/logo_hero_noborder.png
+    - assets/images/auth_bg_thali.jpg
     - assets/images/veg_thali.jpg
+    - assets/images/non_veg_thali.jpg
     - assets/images/non_veg_chicken.jpg
     - assets/images/non_veg_fish.jpg
     - assets/images/non_veg_eggs.jpg

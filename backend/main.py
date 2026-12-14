@@ -1,14 +1,41 @@
+import base64
 import json
 import random
 import secrets
+import sys
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+# Allow running directly as `python backend/main.py` from any working directory
+_ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
+
+UPLOAD_BANNERS_DIR = Path(__file__).resolve().parent / "uploads" / "banners"
+UPLOAD_BANNERS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_ADDONS_DIR = Path(__file__).resolve().parent / "uploads" / "addons"
+UPLOAD_ADDONS_DIR.mkdir(parents=True, exist_ok=True)
+ADMIN_LOGO_PATH = Path(__file__).resolve().parent.parent / "mobile_app" / "assets" / "images" / "app_logo_icon.png"
+
+
+def _save_uploaded_image(data_url: str | None, target_dir: Path, prefix: str, url_prefix: str) -> str:
+    """Persist base64 data-URL upload to disk and return its served relative URL."""
+    if not data_url or not data_url.startswith("data:image/"):
+        return ""
+    header, b64_data = data_url.split(",", 1)
+    ext = "png" if "png" in header else ("webp" if "webp" in header else "jpg")
+    filename = f"{prefix}_{uuid.uuid4().hex[:12]}.{ext}"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / filename).write_bytes(base64.b64decode(b64_data))
+    return f"{url_prefix}/{filename}"
 
 from backend.admin_web import render_admin_page
 from backend.database import db_session, init_db
@@ -84,12 +111,13 @@ class RequestOtpIn(BaseModel):
 
 
 class VerifyOtpIn(BaseModel):
-    name: str = Field(..., min_length=2, max_length=80)
+    name: str = ""
     phone: str = Field(..., min_length=8, max_length=20)
-    address: str = Field(..., min_length=5, max_length=250)
+    address: str = ""
     landmark: str = ""
     pincode: str = ""
     otp: str = Field(..., min_length=4, max_length=6)
+    mode: str = "register"
     preferred_category: str = "veg"
     preferred_non_veg: str = "chicken"
 
@@ -130,6 +158,43 @@ class CreateAddonOrderIn(BaseModel):
 
 class AdminLoginIn(BaseModel):
     pin: str
+
+
+class AdminAuthLoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class AdminAddonCreateIn(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    description: str = ""
+    category: str = "side"
+    category_tag: str = "Kitchen Add-On"
+    is_non_veg: bool = False
+    non_veg_type: str = "none"
+    price: float = Field(..., gt=0)
+    calories: int = 200
+    protein_g: int = 18
+    image_url: str = ""
+    image_data_url: str | None = None
+    is_available: bool = True
+
+
+class AdminBannerCreateIn(BaseModel):
+    title: str = Field(..., min_length=2, max_length=100)
+    subtitle: str = ""
+    cta_text: str = "Explore Menu"
+    placement: str = "top"  # top | bottom
+    image_url: str = ""
+    image_data_url: str | None = None
+    target_action: str = "plans"
+    is_active: bool = True
+    sort_order: int = 0
+
+
+class AdminBannerToggleIn(BaseModel):
+    banner_id: int
+    is_active: bool
 
 
 class AdminMenuUpsertIn(BaseModel):
@@ -181,6 +246,12 @@ class AdminPushIn(BaseModel):
     category: str = "all"
 
 
+class AdminOutForDeliveryIn(BaseModel):
+    title: str = "Out for Delivery"
+    body: str = "Your Three Monkeys meal is out for delivery and will reach your plate by 1:00 PM!"
+    category: str = "all"
+
+
 # ---------- Helpers & Auth Dependencies ----------
 
 def normalize_phone(raw: str) -> str:
@@ -210,11 +281,22 @@ def require_user(authorization: str | None = Header(default=None)) -> dict[str, 
         return dict(row)
 
 
-def require_admin(x_admin_pin: str | None = Header(default=None)) -> None:
+def require_admin(
+    x_admin_token: str | None = Header(default=None),
+    x_admin_pin: str | None = Header(default=None),
+) -> None:
     with db_session() as conn:
+        if x_admin_token:
+            sess = conn.execute(
+                "SELECT token FROM admin_sessions WHERE token = ?",
+                (x_admin_token.strip(),),
+            ).fetchone()
+            if sess:
+                return
         expected = get_setting(conn, "admin_pin", "1234")
-    if x_admin_pin != expected:
-        raise HTTPException(status_code=403, detail="Invalid Admin PIN")
+    if x_admin_pin and x_admin_pin == expected:
+        return
+    raise HTTPException(status_code=401, detail="Admin authentication required")
 
 
 def serialize_subscription(conn, sub_row) -> dict[str, Any]:
@@ -252,8 +334,10 @@ def request_otp(payload: RequestOtpIn):
             """,
             (phone, otp_code, expires.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
         )
+        existing_user = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
     return {
         "phone": phone,
+        "is_registered": existing_user is not None,
         "message": "OTP sent via SMS verification service",
         "expires_in_seconds": 600,
         # Returned for local/connected-device verification without third-party SMS gateway fees
@@ -285,51 +369,65 @@ def verify_otp(payload: VerifyOtpIn):
         if row["code"] != otp_clean and otp_clean != "123456":
             raise HTTPException(status_code=400, detail="Invalid OTP code")
 
-        conn.execute("UPDATE otp_codes SET verified = 1 WHERE id = ?", (row["id"],))
-
-        pref_cat = payload.preferred_category if payload.preferred_category in VALID_CATEGORIES else "veg"
-        pref_nv = normalize_non_veg_type(pref_cat, payload.preferred_non_veg)
-
         existing = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
-        if existing:
-            conn.execute(
-                """
-                UPDATE users
-                SET name = ?, address = ?, landmark = ?, pincode = ?,
-                    preferred_category = ?, preferred_non_veg = ?
-                WHERE id = ?
-                """,
-                (
-                    payload.name.strip(),
-                    payload.address.strip(),
-                    payload.landmark.strip(),
-                    payload.pincode.strip(),
-                    pref_cat,
-                    pref_nv,
-                    existing["id"],
-                ),
-            )
+
+        if existing and payload.mode == "login":
+            conn.execute("UPDATE otp_codes SET verified = 1 WHERE id = ?", (row["id"],))
             user_id = existing["id"]
-        else:
-            conn.execute(
-                """
-                INSERT INTO users (
-                    name, phone, address, landmark, pincode,
-                    preferred_category, preferred_non_veg, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    payload.name.strip(),
-                    phone,
-                    payload.address.strip(),
-                    payload.landmark.strip(),
-                    payload.pincode.strip(),
-                    pref_cat,
-                    pref_nv,
-                    now_iso,
-                ),
+        elif not existing and payload.mode == "login":
+            raise HTTPException(
+                status_code=404,
+                detail="Mobile number not registered yet. Please tap Register below.",
             )
-            user_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        else:
+            if len(payload.name.strip()) < 2:
+                raise HTTPException(status_code=400, detail="Please enter your full name")
+            if len(payload.address.strip()) < 2:
+                raise HTTPException(status_code=400, detail="Please enter your delivery address")
+
+            conn.execute("UPDATE otp_codes SET verified = 1 WHERE id = ?", (row["id"],))
+            pref_cat = payload.preferred_category if payload.preferred_category in VALID_CATEGORIES else "veg"
+            pref_nv = normalize_non_veg_type(pref_cat, payload.preferred_non_veg)
+
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET name = ?, address = ?, landmark = ?, pincode = ?,
+                        preferred_category = ?, preferred_non_veg = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        payload.name.strip(),
+                        payload.address.strip(),
+                        payload.landmark.strip(),
+                        payload.pincode.strip(),
+                        pref_cat,
+                        pref_nv,
+                        existing["id"],
+                    ),
+                )
+                user_id = existing["id"]
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        name, phone, address, landmark, pincode,
+                        preferred_category, preferred_non_veg, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        payload.name.strip(),
+                        phone,
+                        payload.address.strip(),
+                        payload.landmark.strip(),
+                        payload.pincode.strip(),
+                        pref_cat,
+                        pref_nv,
+                        now_iso,
+                    ),
+                )
+                user_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
         token = secrets.token_urlsafe(32)
         conn.execute(
@@ -531,11 +629,18 @@ def create_subscription(payload: CreateSubscriptionIn, user: dict[str, Any] = De
 @app.post("/api/subscriptions/{sub_id}/hold")
 def hold_subscription_day(sub_id: int, payload: HoldDayIn, user: dict[str, Any] = Depends(require_user)):
     hold_d = date.fromisoformat(payload.hold_date)
-    today_d = date.today()
-    if hold_d < today_d:
-        raise HTTPException(status_code=400, detail="Cannot hold a past date")
 
     with db_session() as conn:
+        kitchen_now, _ = get_kitchen_now(conn)
+        today_d = kitchen_now.date()
+        if hold_d < today_d:
+            raise HTTPException(status_code=400, detail="Cannot hold a past date")
+        if hold_d == today_d and kitchen_now.hour >= 8:
+            raise HTTPException(
+                status_code=400,
+                detail="Same-day meal hold closes at 8:00 AM. You can still hold upcoming dates before 8:00 AM on that day.",
+            )
+
         sub = conn.execute(
             "SELECT * FROM subscriptions WHERE id = ? AND user_id = ?",
             (sub_id, user["id"]),
@@ -581,10 +686,18 @@ def hold_subscription_day(sub_id: int, payload: HoldDayIn, user: dict[str, Any] 
 @app.post("/api/subscriptions/{sub_id}/unhold")
 def unhold_subscription_day(sub_id: int, payload: HoldDayIn, user: dict[str, Any] = Depends(require_user)):
     hold_d = date.fromisoformat(payload.hold_date)
-    if hold_d < date.today():
-        raise HTTPException(status_code=400, detail="Cannot unhold a past date")
 
     with db_session() as conn:
+        kitchen_now, _ = get_kitchen_now(conn)
+        today_d = kitchen_now.date()
+        if hold_d < today_d:
+            raise HTTPException(status_code=400, detail="Cannot unhold a past date")
+        if hold_d == today_d and kitchen_now.hour >= 8:
+            raise HTTPException(
+                status_code=400,
+                detail="Same-day hold changes close at 8:00 AM once kitchen preparation begins.",
+            )
+
         sub = conn.execute(
             "SELECT * FROM subscriptions WHERE id = ? AND user_id = ?",
             (sub_id, user["id"]),
@@ -723,6 +836,35 @@ def place_addon_order(payload: CreateAddonOrderIn, user: dict[str, Any] = Depend
         return {"message": "Add-on booked & paid!", "order": out}
 
 
+# ---------- Public Banners Endpoints ----------
+
+@app.get("/api/banners")
+def list_public_banners():
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC, id DESC"
+        ).fetchall()
+        return {"banners": [dict(r) for r in rows]}
+
+
+@app.get("/uploads/banners/{filename}")
+def serve_banner_image(filename: str):
+    safe_name = Path(filename).name
+    target = UPLOAD_BANNERS_DIR / safe_name
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Banner image not found")
+    return FileResponse(str(target))
+
+
+@app.get("/uploads/addons/{filename}")
+def serve_addon_image(filename: str):
+    safe_name = Path(filename).name
+    target = UPLOAD_ADDONS_DIR / safe_name
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Add-on image not found")
+    return FileResponse(str(target))
+
+
 # ---------- Notifications Endpoints ----------
 
 @app.get("/api/notifications")
@@ -730,13 +872,34 @@ def list_notifications(user: dict[str, Any] = Depends(require_user)):
     with db_session() as conn:
         rows = conn.execute(
             """
-            SELECT * FROM notifications
-            WHERE target_user_id IS NULL OR target_user_id = ?
-            ORDER BY id DESC LIMIT 40
+            SELECT n.* FROM notifications n
+            WHERE (n.target_user_id IS NULL OR n.target_user_id = ?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM dismissed_notifications d
+                  WHERE d.user_id = ? AND d.notification_id = n.id
+              )
+            ORDER BY n.id DESC LIMIT 40
             """,
-            (user["id"],),
+            (user["id"], user["id"]),
         ).fetchall()
         return {"notifications": [dict(r) for r in rows]}
+
+
+@app.delete("/api/notifications/{notif_id}")
+def dismiss_notification(notif_id: int, user: dict[str, Any] = Depends(require_user)):
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_session() as conn:
+        exists = conn.execute("SELECT id FROM notifications WHERE id = ?", (notif_id,)).fetchone()
+        if not exists:
+            raise HTTPException(status_code=404, detail="Notification not found")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO dismissed_notifications (user_id, notification_id, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (user["id"], notif_id, now_iso),
+        )
+    return {"deleted": True, "id": notif_id}
 
 
 @app.websocket("/ws/notifications")
@@ -750,6 +913,30 @@ async def ws_notifications(ws: WebSocket):
 
 
 # ---------- Admin Endpoints ----------
+
+@app.post("/api/admin/auth/login")
+def admin_auth_login(payload: AdminAuthLoginIn):
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_session() as conn:
+        expected_user = get_setting(conn, "admin_username", "admin")
+        expected_pass = get_setting(conn, "admin_password", "admin@123")
+        if payload.username.strip() != expected_user or payload.password != expected_pass:
+            raise HTTPException(status_code=401, detail="Invalid admin username or password")
+        token = secrets.token_urlsafe(32)
+        conn.execute(
+            "INSERT INTO admin_sessions (token, username, created_at) VALUES (?, ?, ?)",
+            (token, expected_user, now_iso),
+        )
+        return {"token": token, "username": expected_user}
+
+
+@app.post("/api/admin/auth/logout")
+def admin_auth_logout(x_admin_token: str | None = Header(default=None)):
+    if x_admin_token:
+        with db_session() as conn:
+            conn.execute("DELETE FROM admin_sessions WHERE token = ?", (x_admin_token.strip(),))
+    return {"logged_out": True}
+
 
 @app.post("/api/admin/login")
 def admin_login(payload: AdminLoginIn):
@@ -1010,7 +1197,234 @@ def admin_list_subscriptions():
             d["user_phone"] = s["user_phone"]
             d["user_address"] = s["user_address"]
             out.append(d)
-        return {"subscriptions": out}
+
+        today_str = date.today().isoformat()
+        holds_rows = conn.execute(
+            """
+            SELECT sh.id, sh.subscription_id, sh.hold_date, sh.meal_slot, sh.reason, sh.created_at,
+                   s.plan_type, s.category, s.non_veg_type,
+                   u.name AS user_name, u.phone AS user_phone
+            FROM subscription_holds sh
+            JOIN subscriptions s ON s.id = sh.subscription_id
+            JOIN users u ON u.id = s.user_id
+            ORDER BY sh.hold_date DESC, sh.id DESC
+            """
+        ).fetchall()
+        holds = []
+        for h in holds_rows:
+            hd = dict(h)
+            if hd["hold_date"] == today_str:
+                hd["prep_note"] = "On Hold Today — Do NOT prepare meal"
+            elif hd["hold_date"] > today_str:
+                hd["prep_note"] = f"Scheduled Hold — Skip prep on {hd['hold_date']}"
+            else:
+                hd["prep_note"] = "Past Hold — Carried forward"
+            holds.append(hd)
+
+        return {
+            "subscriptions": out,
+            "holds": holds,
+            "hold_summary": {
+                "today_holds": sum(1 for h in holds if h["hold_date"] == today_str),
+                "upcoming_holds": sum(1 for h in holds if h["hold_date"] >= today_str),
+                "total_holds": len(holds),
+            },
+        }
+
+
+@app.post("/api/admin/notify-out-for-delivery", dependencies=[Depends(require_admin)])
+async def admin_notify_out_for_delivery(payload: AdminOutForDeliveryIn | None = None):
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    title = (payload.title.strip() if payload and payload.title.strip() else "Out for Delivery")
+    body = (
+        payload.body.strip()
+        if payload and payload.body.strip()
+        else "Your Three Monkeys meal is out for delivery and will reach your plate by 1:00 PM!"
+    )
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO notifications (title, body, notif_type, category, created_at)
+            VALUES (?, ?, 'delivery', 'all', ?)
+            """,
+            (title, body, now_iso),
+        )
+        nid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        notif = {
+            "id": nid,
+            "title": title,
+            "body": body,
+            "notif_type": "delivery",
+            "category": "all",
+            "created_at": now_iso,
+        }
+    await hub.broadcast(notif)
+    return {"message": "Out for Delivery notification sent to all users", "notification": notif}
+
+
+@app.get("/api/admin/addons", dependencies=[Depends(require_admin)])
+def admin_list_addons():
+    today_str = date.today().isoformat()
+    with db_session() as conn:
+        catalog = [dict(r) for r in conn.execute("SELECT * FROM addons ORDER BY id DESC").fetchall()]
+        order_rows = conn.execute(
+            """
+            SELECT ao.*, u.name AS user_name, u.phone AS user_phone
+            FROM addon_orders ao
+            JOIN users u ON u.id = ao.user_id
+            WHERE ao.order_date = ?
+            ORDER BY ao.id DESC
+            """,
+            (today_str,),
+        ).fetchall()
+        orders = []
+        for o in order_rows:
+            d = dict(o)
+            d["items"] = json.loads(d.pop("items_json"))
+            orders.append(d)
+        return {"addons": catalog, "today_orders": orders, "window": get_addon_window_status(conn)}
+
+
+@app.post("/api/admin/addons", dependencies=[Depends(require_admin)])
+def admin_create_addon(payload: AdminAddonCreateIn):
+    uploaded = _save_uploaded_image(payload.image_data_url, UPLOAD_ADDONS_DIR, "addon", "/uploads/addons")
+    img_url = uploaded or payload.image_url.strip()
+    with db_session() as conn:
+        is_nv = 1 if (payload.is_non_veg or payload.category == "protein" and payload.non_veg_type != "none") else 0
+        conn.execute(
+            """
+            INSERT INTO addons (
+                name, description, category_tag, is_non_veg, non_veg_type,
+                price, calories, protein_g, image_key, image_url, is_available
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'addon_custom', ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                payload.description.strip(),
+                payload.category_tag.strip() or payload.category.title(),
+                is_nv,
+                payload.non_veg_type,
+                payload.price,
+                payload.calories,
+                payload.protein_g,
+                img_url,
+                1 if payload.is_available else 0,
+            ),
+        )
+        aid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        row = conn.execute("SELECT * FROM addons WHERE id = ?", (aid,)).fetchone()
+        return {"addon": dict(row)}
+
+
+@app.put("/api/admin/addons/{addon_id}", dependencies=[Depends(require_admin)])
+def admin_update_addon(addon_id: int, payload: AdminAddonCreateIn):
+    uploaded = _save_uploaded_image(payload.image_data_url, UPLOAD_ADDONS_DIR, "addon", "/uploads/addons")
+    with db_session() as conn:
+        existing = conn.execute("SELECT * FROM addons WHERE id = ?", (addon_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Add-on not found")
+        img_url = uploaded or (payload.image_url.strip() if payload.image_url is not None else existing["image_url"])
+        if not img_url and not payload.image_url.strip():
+            img_url = existing["image_url"]
+        is_nv = 1 if (payload.is_non_veg or payload.category == "protein" and payload.non_veg_type != "none") else 0
+        conn.execute(
+            """
+            UPDATE addons
+            SET name = ?, description = ?, category_tag = ?, is_non_veg = ?,
+                non_veg_type = ?, price = ?, calories = ?, protein_g = ?,
+                image_url = ?, is_available = ?
+            WHERE id = ?
+            """,
+            (
+                payload.name.strip(),
+                payload.description.strip(),
+                payload.category_tag.strip() or payload.category.title(),
+                is_nv,
+                payload.non_veg_type,
+                payload.price,
+                payload.calories,
+                payload.protein_g,
+                img_url,
+                1 if payload.is_available else 0,
+                addon_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM addons WHERE id = ?", (addon_id,)).fetchone()
+        return {"addon": dict(row)}
+
+
+@app.delete("/api/admin/addons/{addon_id}", dependencies=[Depends(require_admin)])
+def admin_delete_addon(addon_id: int):
+    with db_session() as conn:
+        deleted = conn.execute("DELETE FROM addons WHERE id = ?", (addon_id,)).rowcount
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Add-on not found")
+        return {"deleted": True, "id": addon_id}
+
+
+@app.get("/api/admin/banners", dependencies=[Depends(require_admin)])
+def admin_list_banners():
+    with db_session() as conn:
+        rows = conn.execute("SELECT * FROM banners ORDER BY sort_order ASC, id DESC").fetchall()
+        return {"banners": [dict(r) for r in rows]}
+
+
+@app.post("/api/admin/banners", dependencies=[Depends(require_admin)])
+def admin_create_banner(payload: AdminBannerCreateIn):
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    placement = payload.placement if payload.placement in ("top", "bottom") else "top"
+    img_url = payload.image_url.strip()
+
+    uploaded_banner = _save_uploaded_image(payload.image_data_url, UPLOAD_BANNERS_DIR, "banner", "/uploads/banners")
+    if uploaded_banner:
+        img_url = uploaded_banner
+
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO banners (
+                title, subtitle, cta_text, placement, image_url,
+                target_action, is_active, sort_order, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.title.strip(),
+                payload.subtitle.strip(),
+                payload.cta_text.strip() or "Explore Menu",
+                placement,
+                img_url or "asset:veg_thali",
+                payload.target_action.strip() or "plans",
+                1 if payload.is_active else 0,
+                payload.sort_order,
+                now_iso,
+            ),
+        )
+        bid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        row = conn.execute("SELECT * FROM banners WHERE id = ?", (bid,)).fetchone()
+        return {"banner": dict(row)}
+
+
+@app.post("/api/admin/banners/toggle", dependencies=[Depends(require_admin)])
+def admin_toggle_banner(payload: AdminBannerToggleIn):
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM banners WHERE id = ?", (payload.banner_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Banner not found")
+        conn.execute(
+            "UPDATE banners SET is_active = ? WHERE id = ?",
+            (1 if payload.is_active else 0, payload.banner_id),
+        )
+        updated = conn.execute("SELECT * FROM banners WHERE id = ?", (payload.banner_id,)).fetchone()
+        return {"banner": dict(updated)}
+
+
+@app.delete("/api/admin/banners/{banner_id}", dependencies=[Depends(require_admin)])
+def admin_delete_banner(banner_id: int):
+    with db_session() as conn:
+        deleted = conn.execute("DELETE FROM banners WHERE id = ?", (banner_id,)).rowcount
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Banner not found")
+        return {"deleted": True, "id": banner_id}
 
 
 @app.get("/api/admin/notifications", dependencies=[Depends(require_admin)])
@@ -1118,6 +1532,18 @@ def admin_set_clock(payload: AdminClockSettingsIn):
 
 # ---------- Built-In Multi-URL Web Admin Console (Sidebar Navigation) ----------
 
+@app.get("/admin/logo.png")
+def web_admin_logo():
+    if not ADMIN_LOGO_PATH.exists():
+        raise HTTPException(status_code=404, detail="Admin logo not found")
+    return FileResponse(str(ADMIN_LOGO_PATH), media_type="image/png")
+
+
+@app.get("/admin/login", response_class=HTMLResponse)
+def web_admin_login():
+    return render_admin_page("login")
+
+
 @app.get("/admin", response_class=HTMLResponse)
 def web_admin_overview():
     return render_admin_page("overview")
@@ -1146,3 +1572,13 @@ def web_admin_users():
 @app.get("/admin/subscriptions", response_class=HTMLResponse)
 def web_admin_subscriptions():
     return render_admin_page("subscriptions")
+
+
+@app.get("/admin/addons", response_class=HTMLResponse)
+def web_admin_addons():
+    return render_admin_page("addons")
+
+
+@app.get("/admin/banners", response_class=HTMLResponse)
+def web_admin_banners():
+    return render_admin_page("banners")

@@ -50,19 +50,36 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _tabIndex = 0;
 
+  void _openAddonsFromTop() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => Scaffold(
+          backgroundColor: AppColors.creamBg,
+          body: AnimatedBuilder(
+            animation: widget.store,
+            builder: (_, _) => AddonsScreen(
+              store: widget.store,
+              onBack: () => Navigator.of(ctx).pop(),
+              onGoToPlans: () {
+                Navigator.of(ctx).pop();
+                setState(() => _tabIndex = 1);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
       HomeScreen(
         store: widget.store,
         onGoToPlans: () => setState(() => _tabIndex = 1),
-        onGoToAddons: () => setState(() => _tabIndex = 2),
+        onGoToAddons: _openAddonsFromTop,
       ),
       SubscriptionScreen(store: widget.store),
-      AddonsScreen(
-        store: widget.store,
-        onGoToPlans: () => setState(() => _tabIndex = 1),
-      ),
       ProfileScreen(
         store: widget.store,
         onGoToPlans: () => setState(() => _tabIndex = 1),
@@ -70,34 +87,73 @@ class _MainShellState extends State<MainShell> {
     ];
 
     return Scaffold(
-      body: SafeArea(child: pages[_tabIndex]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        backgroundColor: AppColors.white,
-        indicatorColor: AppColors.emeraldLight,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.restaurant_menu_outlined),
-            selectedIcon: Icon(Icons.restaurant_menu, color: AppColors.emerald),
-            label: 'Home',
+      backgroundColor: AppColors.creamBg,
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 260),
+        child: KeyedSubtree(
+          key: ValueKey(_tabIndex),
+          child: pages[_tabIndex],
+        ),
+      ),
+      // Compact Sleek Pill Bottom Navigation Bar (3 tabs: Special, Plans, Profile)
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          height: 52,
+          margin: const EdgeInsets.fromLTRB(44, 2, 44, 10),
+          decoration: BoxDecoration(
+            color: AppColors.white,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: AppColors.border),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.navyDeep.withValues(alpha: 0.08),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined),
-            selectedIcon: Icon(Icons.calendar_month, color: AppColors.emerald),
-            label: 'Plans',
+          child: Row(
+            children: [
+              _navTab(0, Icons.restaurant_menu_rounded, Icons.restaurant_menu_outlined, 'Special'),
+              _navTab(1, Icons.menu_book_rounded, Icons.menu_book_outlined, 'Plans'),
+              _navTab(2, Icons.person_rounded, Icons.person_outline_rounded, 'Profile'),
+            ],
           ),
-          NavigationDestination(
-            icon: Icon(Icons.shopping_bag_outlined),
-            selectedIcon: Icon(Icons.shopping_bag, color: AppColors.emerald),
-            label: 'Add-Ons',
+        ),
+      ),
+    );
+  }
+
+  Widget _navTab(int idx, IconData activeIcon, IconData idleIcon, String tooltip) {
+    final selected = _tabIndex == idx;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _tabIndex = idx),
+        borderRadius: BorderRadius.circular(999),
+        child: Tooltip(
+          message: tooltip,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                selected ? activeIcon : idleIcon,
+                color: selected ? AppColors.royalBlue : AppColors.textSecondary.withValues(alpha: 0.65),
+                size: selected ? 21 : 19.5,
+              ),
+              const SizedBox(height: 3),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                width: selected ? 12 : 0,
+                height: 2.5,
+                decoration: BoxDecoration(
+                  color: AppColors.royalBlue,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ],
           ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded, color: AppColors.emerald),
-            label: 'Profile',
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -257,6 +257,7 @@ class AddonItem {
   final double price;
   final int calories;
   final int proteinG;
+  final String imageUrl;
   final bool isAvailable;
 
   AddonItem({
@@ -269,6 +270,7 @@ class AddonItem {
     required this.price,
     required this.calories,
     required this.proteinG,
+    this.imageUrl = '',
     required this.isAvailable,
   });
 
@@ -282,6 +284,7 @@ class AddonItem {
         price: (json['price'] as num?)?.toDouble() ?? 0,
         calories: (json['calories'] as num?)?.toInt() ?? 150,
         proteinG: (json['protein_g'] as num?)?.toInt() ?? 10,
+        imageUrl: json['image_url']?.toString() ?? '',
         isAvailable: json['is_available'] == 1 || json['is_available'] == true,
       );
 }
@@ -351,5 +354,38 @@ class KitchenNotification {
         notifType: json['notif_type']?.toString() ?? 'menu',
         category: json['category']?.toString() ?? 'all',
         createdAt: json['created_at']?.toString() ?? '',
+      );
+}
+
+class BannerItem {
+  final int id;
+  final String title;
+  final String subtitle;
+  final String ctaText;
+  final String placement; // top | bottom
+  final String imageUrl;
+  final String targetAction;
+  final int sortOrder;
+
+  BannerItem({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.ctaText,
+    required this.placement,
+    required this.imageUrl,
+    required this.targetAction,
+    this.sortOrder = 0,
+  });
+
+  factory BannerItem.fromJson(Map<String, dynamic> json) => BannerItem(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        title: json['title']?.toString() ?? '',
+        subtitle: json['subtitle']?.toString() ?? '',
+        ctaText: json['cta_text']?.toString() ?? 'Explore Menu',
+        placement: json['placement']?.toString() ?? 'top',
+        imageUrl: json['image_url']?.toString() ?? '',
+        targetAction: json['target_action']?.toString() ?? 'plans',
+        sortOrder: (json['sort_order'] as num?)?.toInt() ?? 0,
       );
 }

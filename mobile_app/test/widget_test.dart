@@ -6,11 +6,12 @@ import 'package:three_monkeys/models/kitchen_models.dart';
 import 'package:three_monkeys/screens/addons_screen.dart';
 import 'package:three_monkeys/screens/home_screen.dart';
 import 'package:three_monkeys/screens/profile_screen.dart';
+import 'package:three_monkeys/screens/subscription_screen.dart';
 import 'package:three_monkeys/services/kitchen_store.dart';
 import 'package:three_monkeys/theme/app_theme.dart';
 
 void main() {
-  testWidgets('Auth screen displays tagline, Name, Phone, Address and OTP action', (tester) async {
+  testWidgets('Auth screen matches welcome hero and opens Get Started or Sign In sheets', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = KitchenStore();
     await store.initialize(startTimers: false);
@@ -18,21 +19,28 @@ void main() {
 
     await tester.pumpWidget(ThreeMonkeysApp(store: store));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
 
-    expect(find.text('Ancient recipes in modern hands'), findsOneWidget);
-    expect(find.text('Send OTP Verification'), findsOneWidget);
-    expect(find.text('Full Name'), findsOneWidget);
-    expect(find.text('Delivery Address'), findsOneWidget);
+    expect(find.text('Ancient Recipes\nin Modern Hands'), findsOneWidget);
+    expect(find.text('Get Started'), findsOneWidget);
+    expect(find.text('Sign In'), findsOneWidget);
+
+    await tester.tap(find.text('Get Started'));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Create Your Account'), findsOneWidget);
+    expect(find.text('Verify OTP & Register'), findsOneWidget);
   });
 
-  testWidgets('Home shows 4 meal types and Non-Veg reveals Chicken, Fresh Fish, Eggs', (tester) async {
+  testWidgets('Home shows orbital wheel without banners when no active plan and shows active plan when subscribed',
+      (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = KitchenStore();
     await store.initialize(startTimers: false);
     addTearDown(store.dispose);
     store.user = UserProfile(
       id: 1,
-      name: 'Test User',
+      name: 'Harshi',
       phone: '+919876543210',
       address: '100ft Rd, Indiranagar',
     );
@@ -54,19 +62,92 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('Vegetarian'), findsOneWidget);
-    expect(find.text('Non-Veg'), findsOneWidget);
+    expect(find.text("Today's\nSpecial"), findsNothing);
+    expect(find.text('Veg Daily'), findsOneWidget);
     expect(find.text('Gym Veg'), findsOneWidget);
-    expect(find.text('Gym Non-Veg'), findsOneWidget);
-    expect(find.text('Ancient recipes in modern hands'), findsOneWidget);
+    expect(find.text('Non-Veg'), findsOneWidget);
+    expect(find.text('Gym NV'), findsOneWidget);
+    expect(find.text('Add-On'), findsOneWidget);
+    expect(find.text('Pure Veg'), findsOneWidget);
+    expect(find.text('View Details'), findsOneWidget);
+    final dishRect = tester.getRect(find.byType(Hero).first);
+    final cardBtnRect = tester.getRect(find.text('View Details'));
+    expect(dishRect.right < cardBtnRect.left, isTrue);
+    // Banners below wheel are removed
+    expect(find.text('Eat Healthy, Live Happy'), findsNothing);
+    expect(find.text('Special Plans'), findsNothing);
 
-    await tester.ensureVisible(find.text('Non-Veg'));
-    await tester.tap(find.text('Non-Veg'));
-    await tester.pumpAndSettle();
+    // Subscribe user -> Active plan banner renders cleanly below the wheel
+    store.activeSubscription = SubscriptionRecord(
+      id: 1,
+      userId: 1,
+      planType: 'weekly',
+      category: 'veg',
+      nonVegType: 'none',
+      mealSlot: 'lunch',
+      startDate: '2026-12-07',
+      durationDays: 7,
+      baseEndDate: '2026-12-13',
+      effectiveEndDate: '2026-12-13',
+      amountPaid: 949,
+      paymentMethod: 'UPI',
+      paymentRef: 'TM-UPI-123456',
+      status: 'active',
+      todayKitchenStatus: 'preparing',
+      heldDates: const [],
+      heldCount: 0,
+      deliveredCount: 1,
+      remainingMeals: 6,
+      todayIsHeld: false,
+      calendarDays: const [],
+    );
+    store.notifyListeners();
+    await tester.pump();
+    await tester.dragFrom(const Offset(750, 480), const Offset(0, -300));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Active WEEKLY Plan'), findsOneWidget);
 
-    expect(find.text('Chicken'), findsOneWidget);
-    expect(find.text('Fresh Fish'), findsOneWidget);
-    expect(find.text('Eggs'), findsOneWidget);
+    // Scroll back up and open Meal Detail via side View Details button
+    await tester.dragFrom(const Offset(750, 200), const Offset(0, 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('View Details'));
+    for (int k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+
+    expect(find.text('Pure Veg • Daily Meal'), findsOneWidget);
+    expect(find.text('Your meal will come to your plate at 1:00 PM'), findsOneWidget);
+    expect(find.text('Meal Includes'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
+    expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+    expect(find.text('Add to Plan'), findsOneWidget);
+  });
+
+  testWidgets('MainShell moves Add-On from bottom nav to top bar and keeps 3 bottom tabs', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+    store.user = UserProfile(
+      id: 1,
+      name: 'Harshi',
+      phone: '+919876543210',
+      address: '100ft Rd, Indiranagar',
+    );
+
+    await tester.pumpWidget(ThreeMonkeysApp(store: store));
+    await tester.pump();
+
+    expect(find.byIcon(Icons.shopping_cart_outlined), findsNothing);
+    expect(find.byIcon(Icons.shopping_cart_rounded), findsNothing);
+    // Bottom nav has 3 tabs (Special, Plans, Profile) — Add-On is in Home top header
+    expect(find.byType(Tooltip), findsNWidgets(3));
+    expect(find.text('Add-On'), findsOneWidget);
+
+    await tester.tap(find.text('Add-On'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Kitchen Add-Ons'), findsOneWidget);
   });
 
   testWidgets('Add-ons are locked when user has no active subscription', (tester) async {
@@ -76,7 +157,7 @@ void main() {
     addTearDown(store.dispose);
     store.user = UserProfile(
       id: 1,
-      name: 'Test User',
+      name: 'Harshi',
       phone: '+919876543210',
       address: '100ft Rd, Indiranagar',
     );
@@ -95,14 +176,14 @@ void main() {
     expect(find.text('Choose a Subscription Plan'), findsOneWidget);
   });
 
-  testWidgets('Profile shows customer-only clear pattern without admin console', (tester) async {
+  testWidgets('Profile shows shaded blue customer-only clear pattern without admin console', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = KitchenStore();
     await store.initialize(startTimers: false);
     addTearDown(store.dispose);
     store.user = UserProfile(
       id: 1,
-      name: 'Rohan',
+      name: 'Harshi',
       phone: '+919876543210',
       address: '100ft Rd, Indiranagar',
     );
@@ -119,13 +200,105 @@ void main() {
 
     expect(find.text('Meals Taken'), findsOneWidget);
     expect(find.text('Held Meals'), findsOneWidget);
+    expect(find.text('Hold Meal'), findsOneWidget);
+    expect(find.text('Before 8:00 AM'), findsOneWidget);
     expect(find.text('Kitchen Admin Console'), findsNothing);
-    expect(find.text('Send OTP Verification'), findsNothing);
 
     await tester.scrollUntilVisible(find.text('Delete Account'), 200);
     expect(find.text('Privacy Policy'), findsOneWidget);
     expect(find.text('Help & Support'), findsOneWidget);
     expect(find.text('About Three Monkeys'), findsOneWidget);
     expect(find.text('Delete Account'), findsOneWidget);
+  });
+
+  testWidgets('Plans screen hides Royal Tiffin Membership and starts with no plan pre-selected', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(),
+        home: Scaffold(body: SubscriptionScreen(store: store)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('ROYAL TIFFIN MEMBERSHIP'), findsNothing);
+    expect(find.text('Select a Plan Above'), findsOneWidget);
+  });
+
+  testWidgets('Swiping notification left or right deletes it', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+    store.user = UserProfile(
+      id: 1,
+      name: 'Harshi',
+      phone: '+919876543210',
+      address: '100ft Rd, Indiranagar',
+    );
+    store.notifications = [
+      KitchenNotification(
+        id: 101,
+        title: 'Out for Delivery',
+        body: 'Your lunch box is on the way!',
+        notifType: 'delivery',
+        category: 'all',
+        createdAt: '2026-12-07 12:30:00',
+      ),
+      KitchenNotification(
+        id: 102,
+        title: 'Chef Update',
+        body: 'Fresh sambar prepared today',
+        notifType: 'menu_push',
+        category: 'all',
+        createdAt: '2026-12-07 08:05:00',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(),
+        home: Scaffold(
+          body: AnimatedBuilder(
+            animation: store,
+            builder: (context, _) => HomeScreen(
+              store: store,
+              onGoToPlans: () {},
+              onGoToAddons: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.notifications_none_rounded));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Out for Delivery'), findsOneWidget);
+    expect(find.text('Chef Update'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Out for Delivery'));
+    await tester.fling(find.byKey(const ValueKey('notif_101')), const Offset(700, 0), 1200);
+    for (int k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.text('Out for Delivery'), findsNothing);
+    expect(store.notifications.length, 1);
+
+    await tester.ensureVisible(find.text('Chef Update'));
+    await tester.fling(find.byKey(const ValueKey('notif_102')), const Offset(-700, 0), 1200);
+    for (int k = 0; k < 5; k++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.text('Chef Update'), findsNothing);
+    expect(store.notifications, isEmpty);
+    expect(find.text('No notifications right now'), findsOneWidget);
   });
 }

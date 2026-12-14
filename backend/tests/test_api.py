@@ -177,6 +177,33 @@ def test_weekly_and_monthly_hold_carries_forward_and_daily_cannot_hold(tmp_path:
             assert r_unhold.status_code == 200
             assert date.fromisoformat(r_unhold.json()["subscription"]["effective_end_date"]) == orig_end
 
+            # Same-day hold cutoff at 8:00 AM (08:15 blocked, 07:45 allowed)
+            admin_hdr = {"X-Admin-Pin": "1234"}
+            today_iso = date.today().isoformat()
+            await client.post(
+                "/api/admin/settings/clock",
+                headers=admin_hdr,
+                json={"demo_clock_enabled": True, "demo_clock_time": "08:15"},
+            )
+            r_late = await client.post(
+                f"/api/subscriptions/{sub_id}/hold",
+                headers=headers,
+                json={"hold_date": today_iso},
+            )
+            assert r_late.status_code == 400
+
+            await client.post(
+                "/api/admin/settings/clock",
+                headers=admin_hdr,
+                json={"demo_clock_enabled": True, "demo_clock_time": "07:45"},
+            )
+            r_early = await client.post(
+                f"/api/subscriptions/{sub_id}/hold",
+                headers=headers,
+                json={"hold_date": today_iso},
+            )
+            assert r_early.status_code == 200
+
     asyncio.run(run())
 
 
@@ -273,5 +300,100 @@ def test_scheduled_8am_menu_pricing_update_and_delete_account(tmp_path: Path):
             r_del = await client.delete("/api/users/me", headers=headers)
             assert r_del.status_code == 200
             assert (await client.get("/api/users/me", headers=headers)).status_code == 401
+
+    asyncio.run(run())
+
+
+def test_admin_banners_login_holds_and_notification_dismiss(tmp_path: Path):
+    async def run():
+        async with make_client(tmp_path) as client:
+            # 1. Admin auth login
+            assert (await client.post("/api/admin/auth/login", json={"username": "admin", "password": "wrong"})).status_code == 401
+            login_res = await client.post("/api/admin/auth/login", json={"username": "admin", "password": "admin@123"})
+            assert login_res.status_code == 200
+            token_hdr = {"X-Admin-Token": login_res.json()["token"]}
+
+            # 2. Seeded public banners exist & Admin can create/toggle/delete banners
+            pub_banners = (await client.get("/api/banners")).json()["banners"]
+            assert len(pub_banners) >= 2
+            created_b = await client.post(
+                "/api/admin/banners",
+                headers=token_hdr,
+                json={
+                    "title": "Blue Fest Promo",
+                    "subtitle": "Fresh thali combo",
+                    "cta_text": "Order Now",
+                    "placement": "top",
+                    "target_action": "plans",
+                },
+            )
+            assert created_b.status_code == 200
+            bid = created_b.json()["banner"]["id"]
+            assert any(b["id"] == bid for b in (await client.get("/api/banners")).json()["banners"])
+
+            await client.post("/api/admin/banners/toggle", headers=token_hdr, json={"banner_id": bid, "is_active": False})
+            assert not any(b["id"] == bid for b in (await client.get("/api/banners")).json()["banners"])
+            assert (await client.delete(f"/api/admin/banners/{bid}", headers=token_hdr)).status_code == 200
+
+            # 3. Admin HTML pages load cleanly with original charcoal/ember theme & brand logo
+            logo_res = await client.get("/admin/logo.png")
+            assert logo_res.status_code == 200
+            assert "image/png" in logo_res.headers.get("content-type", "")
+            for url in ("/admin/login", "/admin", "/admin/banners", "/admin/addons"):
+                resp = await client.get(url)
+                assert resp.status_code == 200
+                assert "/admin/logo.png" in resp.text
+                assert "#0f1216" in resp.text
+                assert "#ff6b2c" in resp.text
+                assert "#061733" not in resp.text
+                assert "🐒" not in resp.text
+
+            # 4. Out for Delivery broadcast & user notification delete
+            user_hdr, _ = await register_user(client, phone="9876500088", name="Meera")
+            ofd = await client.post("/api/admin/notify-out-for-delivery", headers=token_hdr, json={})
+            assert ofd.status_code == 200
+            nid = ofd.json()["notification"]["id"]
+            assert (await client.delete(f"/api/notifications/{nid}", headers=user_hdr)).status_code == 200
+            assert not any(n["id"] == nid for n in (await client.get("/api/notifications", headers=user_hdr)).json()["notifications"])
+
+            # 5. Add-On create with image & edit previously existing add-on with uploaded image
+            tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            data_url = f"data:image/png;base64,{tiny_png_b64}"
+            ao_create = await client.post(
+                "/api/admin/addons",
+                headers=token_hdr,
+                json={
+                    "name": "Crispy Fry Box",
+                    "description": "Crunchy homestyle spice side",
+                    "price": 59,
+                    "category": "side",
+                    "image_data_url": data_url,
+                },
+            )
+            assert ao_create.status_code == 200
+            created_ao = ao_create.json()["addon"]
+            assert created_ao["image_url"].startswith("/uploads/addons/addon_")
+            assert (await client.get(created_ao["image_url"])).status_code == 200
+
+            # Edit first seeded add-on (id=1) to attach/update image
+            ao_edit = await client.put(
+                "/api/admin/addons/1",
+                headers=token_hdr,
+                json={
+                    "name": "Tandoori Chicken Tikka (120g)",
+                    "description": "Updated smoky char-grilled protein",
+                    "price": 99,
+                    "category": "protein",
+                    "image_data_url": data_url,
+                },
+            )
+            assert ao_edit.status_code == 200
+            edited_ao = ao_edit.json()["addon"]
+            assert edited_ao["price"] == 99
+            assert edited_ao["image_url"].startswith("/uploads/addons/addon_")
+            assert (await client.get(edited_ao["image_url"])).status_code == 200
+            addons_html = (await client.get("/admin/addons")).text
+            assert "startEditAddon" in addons_html
+            assert "ao_file" in addons_html
 
     asyncio.run(run())

@@ -131,6 +131,7 @@ def init_db() -> None:
                 calories INTEGER NOT NULL DEFAULT 180,
                 protein_g INTEGER NOT NULL DEFAULT 14,
                 image_key TEXT NOT NULL DEFAULT 'addon_protein',
+                image_url TEXT NOT NULL DEFAULT '',
                 is_available INTEGER NOT NULL DEFAULT 1
             );
 
@@ -160,6 +161,34 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS dismissed_notifications (
+                user_id INTEGER NOT NULL,
+                notification_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, notification_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS admin_sessions (
+                token TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS banners (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                subtitle TEXT NOT NULL DEFAULT '',
+                cta_text TEXT NOT NULL DEFAULT 'Explore Menu',
+                placement TEXT NOT NULL DEFAULT 'top',
+                image_url TEXT NOT NULL DEFAULT '',
+                target_action TEXT NOT NULL DEFAULT 'plans',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS kitchen_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -174,6 +203,10 @@ def init_db() -> None:
         if "is_scheduled" not in cols:
             conn.execute("ALTER TABLE daily_menus ADD COLUMN is_scheduled INTEGER NOT NULL DEFAULT 0")
 
+        addon_cols = [r["name"] for r in conn.execute("PRAGMA table_info(addons)").fetchall()]
+        if "image_url" not in addon_cols:
+            conn.execute("ALTER TABLE addons ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
+
         # Seed default subscription pricing if empty
         from backend.logic import BASE_PLAN_PRICING
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -186,11 +219,15 @@ def init_db() -> None:
 
         # Default kitchen settings
         defaults = {
+            "addon_open_hour": "8",
+            "addon_open_minute": "0",
             "addon_cutoff_hour": "11",
             "addon_cutoff_minute": "0",
             "demo_clock_enabled": "false",
             "demo_clock_time": "09:30",
             "admin_pin": "1234",
+            "admin_username": "admin",
+            "admin_password": "admin@123",
             "kitchen_open_status": "Live Kitchen • Accepting Orders",
         }
         for k, v in defaults.items():
@@ -396,6 +433,51 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
                 "Fresh Veg Thalis, Chicken/Fresh Fish/Egg Specials & Macro-Tracked Gym Bowls are ready. Book add-ons before 11:00 AM!",
                 now_str,
             ),
+        )
+
+    # Seed initial banners shown on Home screen
+    existing_banners = conn.execute("SELECT COUNT(*) FROM banners").fetchone()[0]
+    if existing_banners == 0:
+        conn.executemany(
+            """
+            INSERT INTO banners (title, subtitle, cta_text, placement, image_url, target_action, is_active, sort_order, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    "Eat Healthy, Live Happy",
+                    "Traditional meals crafted for a healthier you!",
+                    "Explore Menu",
+                    "top",
+                    "asset:veg_thali",
+                    "plans",
+                    1,
+                    1,
+                    now_str,
+                ),
+                (
+                    "High-Protein Gym Bowls",
+                    "42g+ fresh macro-tracked lunch delivered at 1:00 PM",
+                    "Try Gym Plan",
+                    "top",
+                    "asset:gym_non_veg",
+                    "gym_non_veg",
+                    1,
+                    2,
+                    now_str,
+                ),
+                (
+                    "Special Plans",
+                    "Eat Smart. Live Better.",
+                    "View Plans",
+                    "bottom",
+                    "asset:gym_veg",
+                    "plans",
+                    1,
+                    3,
+                    now_str,
+                ),
+            ],
         )
 
     # Seed one demo subscriber so Admin Panel immediately shows rich realistic data

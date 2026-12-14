@@ -12,6 +12,13 @@ import '../models/kitchen_models.dart';
 import '../theme/app_theme.dart';
 import 'notification_service.dart';
 
+class NotRegisteredException implements Exception {
+  final String message;
+  NotRegisteredException(this.message);
+  @override
+  String toString() => message;
+}
+
 class KitchenStore extends ChangeNotifier {
   String serverUrl = 'http://127.0.0.1:8000';
   bool backendConnected = false;
@@ -22,9 +29,10 @@ class KitchenStore extends ChangeNotifier {
   // Home selection state
   String selectedCategory = 'veg'; // veg, non_veg, gym_veg, gym_non_veg
   String selectedNonVegType = 'chicken'; // chicken, fish, eggs
-  String selectedSlot = 'lunch'; // lunch, dinner
+  String selectedSlot = 'lunch'; // lunch
 
   List<DailyMenu> menus = [];
+  List<BannerItem> banners = [];
   SubscriptionRecord? activeSubscription;
   List<SubscriptionRecord> subscriptionHistory = [];
 
@@ -61,6 +69,8 @@ class KitchenStore extends ChangeNotifier {
   Timer? _clockTimer;
   Timer? _pollTimer;
   int _lastSeenNotifId = 0;
+  bool _syncingLocalAccount = false;
+  final Set<int> _dismissedNotifIds = {};
 
   // Local offline fallback store
   bool _demoClockEnabled = false;
@@ -124,6 +134,12 @@ class KitchenStore extends ChangeNotifier {
 
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
+      if (user != null && (!backendConnected || (authToken?.startsWith('local_') ?? true))) {
+        await checkBackendHealth();
+      }
+      if (backendConnected) {
+        await fetchBanners();
+      }
       if (authToken != null) {
         await fetchNotifications(triggerBannerOnNew: true);
       }
@@ -139,20 +155,130 @@ class KitchenStore extends ChangeNotifier {
     super.dispose();
   }
 
+  static const List<String> _fallbackBackendUrls = [
+    'http://10.98.89.130:8000',
+    'http://127.0.0.1:8000',
+  ];
+
   Future<bool> checkBackendHealth() async {
-    try {
-      final res = await http
-          .get(Uri.parse('$serverUrl/api/health'))
-          .timeout(const Duration(seconds: 2));
-      backendConnected = res.statusCode == 200;
-      if (backendConnected) {
-        _connectWebSocket();
-      }
-    } catch (_) {
-      backendConnected = false;
+    final candidates = <String>[
+      serverUrl,
+      ..._fallbackBackendUrls.where((u) => u != serverUrl),
+    ];
+    backendConnected = false;
+    for (final candidate in candidates) {
+      try {
+        final res = await http
+            .get(Uri.parse('$candidate/api/health'))
+            .timeout(const Duration(milliseconds: 1500));
+        if (res.statusCode == 200) {
+          serverUrl = candidate;
+          backendConnected = true;
+          break;
+        }
+      } catch (_) {}
+    }
+    if (backendConnected) {
+      _connectWebSocket();
+      await _syncLocalAccountIfNeeded();
     }
     notifyListeners();
     return backendConnected;
+  }
+
+  Future<void> _syncLocalAccountIfNeeded() async {
+    if (_syncingLocalAccount || !backendConnected || user == null) return;
+    if (authToken != null && !authToken!.startsWith('local_')) return;
+    if (user!.phone.trim().isEmpty) return;
+
+    _syncingLocalAccount = true;
+    try {
+      final otpRes = await http.post(
+        Uri.parse('$serverUrl/api/auth/request-otp'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'phone': user!.phone}),
+      );
+      if (otpRes.statusCode != 200) return;
+      final otpBody = jsonDecode(otpRes.body) as Map<String, dynamic>;
+      final otp = otpBody['demo_otp']?.toString() ?? '482910';
+
+      final verifyRes = await http.post(
+        Uri.parse('$serverUrl/api/auth/verify-otp'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'name': user!.name,
+          'phone': user!.phone,
+          'address': user!.address,
+          'landmark': user!.landmark,
+          'pincode': user!.pincode,
+          'otp': otp,
+          'mode': 'register',
+          'preferred_category': user!.preferredCategory,
+          'preferred_non_veg': user!.preferredNonVeg,
+        }),
+      );
+      if (verifyRes.statusCode != 200) return;
+      final verifyBody = jsonDecode(verifyRes.body) as Map<String, dynamic>;
+      authToken = verifyBody['token'].toString();
+      user = UserProfile.fromJson(verifyBody['user'] as Map<String, dynamic>);
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('tm_auth_token', authToken!);
+      await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
+
+      final pendingLocalSub = activeSubscription;
+      if (pendingLocalSub != null) {
+        final activeRes = await http.get(
+          Uri.parse('$serverUrl/api/subscriptions/active'),
+          headers: _authHeaders,
+        );
+        if (activeRes.statusCode == 200) {
+          final activeBody = jsonDecode(activeRes.body) as Map<String, dynamic>;
+          if (activeBody['active_subscription'] == null) {
+            final subRes = await http.post(
+              Uri.parse('$serverUrl/api/subscriptions'),
+              headers: _authHeaders,
+              body: jsonEncode({
+                'plan_type': pendingLocalSub.planType,
+                'category': pendingLocalSub.category,
+                'non_veg_type': pendingLocalSub.nonVegType,
+                'meal_slot': pendingLocalSub.mealSlot,
+                'start_date': pendingLocalSub.startDate,
+                'payment_method': pendingLocalSub.paymentMethod,
+              }),
+            );
+            if (subRes.statusCode == 200) {
+              final subBody = jsonDecode(subRes.body) as Map<String, dynamic>;
+              activeSubscription = SubscriptionRecord.fromJson(
+                subBody['subscription'] as Map<String, dynamic>,
+              );
+              for (final holdDate in pendingLocalSub.heldDates) {
+                try {
+                  final holdRes = await http.post(
+                    Uri.parse('$serverUrl/api/subscriptions/${activeSubscription!.id}/hold'),
+                    headers: _authHeaders,
+                    body: jsonEncode({
+                      'hold_date': holdDate,
+                      'reason': 'Synced customer hold',
+                    }),
+                  );
+                  if (holdRes.statusCode == 200) {
+                    final holdBody = jsonDecode(holdRes.body) as Map<String, dynamic>;
+                    activeSubscription = SubscriptionRecord.fromJson(
+                      holdBody['subscription'] as Map<String, dynamic>,
+                    );
+                  }
+                } catch (_) {}
+              }
+              await _saveLocalState();
+            }
+          }
+        }
+      }
+    } catch (_) {
+    } finally {
+      _syncingLocalAccount = false;
+    }
   }
 
   void _connectWebSocket() {
@@ -238,12 +364,13 @@ class KitchenStore extends ChangeNotifier {
   }
 
   Future<void> verifyOtpAndLogin({
-    required String name,
+    String name = '',
     required String phone,
-    required String address,
-    required String landmark,
-    required String pincode,
+    String address = '',
+    String landmark = '',
+    String pincode = '',
     required String otp,
+    String mode = 'register',
   }) async {
     isLoading = true;
     notifyListeners();
@@ -260,11 +387,17 @@ class KitchenStore extends ChangeNotifier {
             'landmark': landmark,
             'pincode': pincode,
             'otp': otp,
+            'mode': mode,
             'preferred_category': selectedCategory,
             'preferred_non_veg': selectedNonVegType,
           }),
         );
         final body = jsonDecode(res.body) as Map<String, dynamic>;
+        if (res.statusCode == 404) {
+          throw NotRegisteredException(
+            body['detail']?.toString() ?? 'Mobile number not registered yet. Please tap Register.',
+          );
+        }
         if (res.statusCode != 200) {
           throw Exception(body['detail'] ?? 'OTP verification failed');
         }
@@ -274,17 +407,28 @@ class KitchenStore extends ChangeNotifier {
         if (otp.trim().length < 4) {
           throw Exception('Enter valid 6-digit OTP');
         }
+        if (mode == 'login') {
+          final existingRaw = prefs.getString('tm_registered_user');
+          if (existingRaw == null) {
+            throw NotRegisteredException(
+              'Mobile number not registered yet. Please tap Register below.',
+            );
+          }
+          user = UserProfile.fromJson(jsonDecode(existingRaw) as Map<String, dynamic>);
+        } else {
+          user = UserProfile(
+            id: 1,
+            name: name.trim(),
+            phone: phone.trim(),
+            address: address.trim(),
+            landmark: landmark.trim(),
+            pincode: pincode.trim(),
+            preferredCategory: selectedCategory,
+            preferredNonVeg: selectedNonVegType,
+          );
+          await prefs.setString('tm_registered_user', jsonEncode(user!.toJson()));
+        }
         authToken = 'local_${DateTime.now().millisecondsSinceEpoch}';
-        user = UserProfile(
-          id: 1,
-          name: name.trim(),
-          phone: phone.trim(),
-          address: address.trim(),
-          landmark: landmark.trim(),
-          pincode: pincode.trim(),
-          preferredCategory: selectedCategory,
-          preferredNonVeg: selectedNonVegType,
-        );
       }
       await prefs.setString('tm_auth_token', authToken!);
       await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
@@ -375,8 +519,11 @@ class KitchenStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<BannerItem> get topBanners => banners.where((b) => b.placement == 'top').toList();
+  List<BannerItem> get bottomBanners => banners.where((b) => b.placement == 'bottom').toList();
+
   Future<void> refreshAll() async {
-    await Future.wait([fetchMenu(), fetchPlans()]);
+    await Future.wait([fetchMenu(), fetchPlans(), fetchBanners()]);
     if (authToken != null) {
       await Future.wait([
         fetchActiveSubscription(),
@@ -384,6 +531,25 @@ class KitchenStore extends ChangeNotifier {
         fetchNotifications(triggerBannerOnNew: false),
       ]);
     }
+  }
+
+  Future<void> fetchBanners() async {
+    if (backendConnected) {
+      try {
+        final res = await http
+            .get(Uri.parse('$serverUrl/api/banners'))
+            .timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          banners = (body['banners'] as List<dynamic>? ?? [])
+              .map((e) => BannerItem.fromJson(e as Map<String, dynamic>))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    notifyListeners();
   }
 
   Future<void> fetchPlans() async {
@@ -535,6 +701,11 @@ class KitchenStore extends ChangeNotifier {
     if (sub.planType == 'daily') {
       throw Exception('Day holds & carry-forward are only available on Weekly & Monthly plans');
     }
+    final now = DateTime.now();
+    final todayIso = DateFormat('yyyy-MM-dd').format(now);
+    if (day.date == todayIso && now.hour >= 8) {
+      throw Exception('Today\'s meal hold window closed at 8:00 AM. You can hold upcoming dates before 8:00 AM on that day.');
+    }
     final action = day.isHeld ? 'unhold' : 'hold';
 
     if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
@@ -603,24 +774,25 @@ class KitchenStore extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // Offline rule enforcement
+    // Offline rule enforcement: 8:00 AM to 11:00 AM window
     final now = _getLocalKitchenClock();
+    final openAt = DateTime(now.year, now.month, now.day, 8, 0);
     final cutoff = DateTime(now.year, now.month, now.day, 11, 0);
-    final before11 = now.isBefore(cutoff);
+    final withinWindow = !now.isBefore(openAt) && now.isBefore(cutoff);
     addonWindow = AddonWindow(
       kitchenTime: DateFormat('HH:mm').format(now),
       cutoffTime: '11:00',
-      isBeforeCutoff: before11,
-      secondsRemaining: before11 ? cutoff.difference(now).inSeconds : 0,
+      isBeforeCutoff: withinWindow,
+      secondsRemaining: withinWindow ? cutoff.difference(now).inSeconds : 0,
       isDemoClock: _demoClockEnabled,
     );
     hasActiveSubForAddons = activeSubscription != null;
     if (!hasActiveSubForAddons) {
       canOrderAddons = false;
       addonLockReason = 'Add-ons are exclusive to active Three Monkeys subscribers.';
-    } else if (!before11) {
+    } else if (!withinWindow) {
       canOrderAddons = false;
-      addonLockReason = "Today's add-on booking closed at 11:00 AM.";
+      addonLockReason = 'Now the add-on window is closed. Available at 8:00 AM to 11:00 AM.';
     } else {
       canOrderAddons = true;
       addonLockReason = '';
@@ -719,6 +891,7 @@ class KitchenStore extends ChangeNotifier {
           final body = jsonDecode(res.body) as Map<String, dynamic>;
           final list = (body['notifications'] as List<dynamic>)
               .map((e) => KitchenNotification.fromJson(e as Map<String, dynamic>))
+              .where((n) => !_dismissedNotifIds.contains(n.id))
               .toList();
           if (triggerBannerOnNew && list.isNotEmpty && list.first.id > _lastSeenNotifId) {
             final newest = list.first;
@@ -735,6 +908,20 @@ class KitchenStore extends ChangeNotifier {
           notifications = list;
           notifyListeners();
         }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> deleteNotification(int id) async {
+    _dismissedNotifIds.add(id);
+    notifications.removeWhere((n) => n.id == id);
+    notifyListeners();
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      try {
+        await http.delete(
+          Uri.parse('$serverUrl/api/notifications/$id'),
+          headers: _authHeaders,
+        );
       } catch (_) {}
     }
   }
@@ -1384,6 +1571,39 @@ class KitchenStore extends ChangeNotifier {
       AddonItem(id: 4, name: 'Tandoori Paneer Cubes (120g)', description: 'Low-fat malai paneer grilled with bell peppers', categoryTag: 'Veg Protein', isNonVeg: false, nonVegType: 'none', price: 99, calories: 220, proteinG: 21, isAvailable: true),
       AddonItem(id: 5, name: 'Whey & Almond Cocoa Shake', description: '24g protein chilled almond milk recovery shake', categoryTag: 'Gym Recovery', isNonVeg: false, nonVegType: 'none', price: 129, calories: 190, proteinG: 24, isAvailable: true),
       AddonItem(id: 6, name: 'Extra 2 Ghee Phulkas + Dal', description: 'Warm whole-wheat phulkas brushed with A2 cow ghee', categoryTag: 'Homestyle Extra', isNonVeg: false, nonVegType: 'none', price: 49, calories: 260, proteinG: 8, isAvailable: true),
+    ];
+
+    banners = [
+      BannerItem(
+        id: 1,
+        title: 'Eat Healthy, Live Happy',
+        subtitle: 'Traditional meals crafted for a healthier you!',
+        ctaText: 'Explore Menu',
+        placement: 'top',
+        imageUrl: 'asset:veg_thali',
+        targetAction: 'plans',
+        sortOrder: 1,
+      ),
+      BannerItem(
+        id: 2,
+        title: 'High-Protein Gym Bowls',
+        subtitle: '42g+ macro-tracked lunch delivered at 1:00 PM',
+        ctaText: 'Try Gym Plan',
+        placement: 'top',
+        imageUrl: 'asset:gym_non_veg',
+        targetAction: 'gym_non_veg',
+        sortOrder: 2,
+      ),
+      BannerItem(
+        id: 3,
+        title: 'Special Plans',
+        subtitle: 'Eat Smart. Live Better.',
+        ctaText: 'View Plans',
+        placement: 'bottom',
+        imageUrl: 'asset:gym_veg',
+        targetAction: 'plans',
+        sortOrder: 3,
+      ),
     ];
 
     notifications = [
