@@ -196,7 +196,7 @@ class KitchenStore extends ChangeNotifier {
       final otpRes = await http.post(
         Uri.parse('$serverUrl/api/auth/request-otp'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'phone': user!.phone}),
+        body: jsonEncode({'phone': user!.phone, 'mode': 'register'}),
       );
       if (otpRes.statusCode != 200) return;
       final otpBody = jsonDecode(otpRes.body) as Map<String, dynamic>;
@@ -345,19 +345,47 @@ class KitchenStore extends ChangeNotifier {
     await fetchMenu();
   }
 
-  Future<String> requestOtp(String phone) async {
+  String _normalizePhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 10) return '+91$digits';
+    if (digits.isNotEmpty) return '+$digits';
+    return raw.trim();
+  }
+
+  Future<String> requestOtp(String phone, {String mode = 'register'}) async {
     lastError = null;
     if (await checkBackendHealth()) {
       final res = await http.post(
         Uri.parse('$serverUrl/api/auth/request-otp'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'phone': phone}),
+        body: jsonEncode({'phone': phone, 'mode': mode}),
       );
       final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode == 404) {
+        throw NotRegisteredException(
+          body['detail']?.toString() ??
+              'This mobile number is not registered yet. Please register first.',
+        );
+      }
       if (res.statusCode != 200) {
         throw Exception(body['detail'] ?? 'Failed to request OTP');
       }
       return body['demo_otp'].toString();
+    }
+    if (mode == 'login') {
+      final prefs = await SharedPreferences.getInstance();
+      final existingRaw = prefs.getString('tm_registered_user');
+      if (existingRaw == null) {
+        throw NotRegisteredException(
+          'This mobile number is not registered yet. Please register first.',
+        );
+      }
+      final existingUser = UserProfile.fromJson(jsonDecode(existingRaw) as Map<String, dynamic>);
+      if (_normalizePhone(existingUser.phone) != _normalizePhone(phone)) {
+        throw NotRegisteredException(
+          'This mobile number is not registered yet. Please register first.',
+        );
+      }
     }
     // Offline fallback OTP
     return '482910';
@@ -411,10 +439,16 @@ class KitchenStore extends ChangeNotifier {
           final existingRaw = prefs.getString('tm_registered_user');
           if (existingRaw == null) {
             throw NotRegisteredException(
-              'Mobile number not registered yet. Please tap Register below.',
+              'This mobile number is not registered yet. Please register first.',
             );
           }
-          user = UserProfile.fromJson(jsonDecode(existingRaw) as Map<String, dynamic>);
+          final existingUser = UserProfile.fromJson(jsonDecode(existingRaw) as Map<String, dynamic>);
+          if (_normalizePhone(existingUser.phone) != _normalizePhone(phone)) {
+            throw NotRegisteredException(
+              'This mobile number is not registered yet. Please register first.',
+            );
+          }
+          user = existingUser;
         } else {
           user = UserProfile(
             id: 1,
@@ -509,6 +543,7 @@ class KitchenStore extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('tm_auth_token');
     await prefs.remove('tm_user_json');
+    await prefs.remove('tm_registered_user');
     await prefs.remove('tm_local_sub');
     authToken = null;
     user = null;

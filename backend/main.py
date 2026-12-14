@@ -108,6 +108,7 @@ hub = NotificationHub()
 
 class RequestOtpIn(BaseModel):
     phone: str = Field(..., min_length=8, max_length=20)
+    mode: str = "register"
 
 
 class VerifyOtpIn(BaseModel):
@@ -327,6 +328,12 @@ def request_otp(payload: RequestOtpIn):
     expires = now + timedelta(minutes=10)
 
     with db_session() as conn:
+        existing_user = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
+        if payload.mode == "login" and existing_user is None:
+            raise HTTPException(
+                status_code=404,
+                detail="This mobile number is not registered yet. Please register first.",
+            )
         conn.execute(
             """
             INSERT INTO otp_codes (phone, code, expires_at, verified, created_at)
@@ -334,7 +341,6 @@ def request_otp(payload: RequestOtpIn):
             """,
             (phone, otp_code, expires.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
         )
-        existing_user = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
     return {
         "phone": phone,
         "is_registered": existing_user is not None,

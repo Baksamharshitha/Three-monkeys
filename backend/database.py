@@ -1,10 +1,13 @@
 import os
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("THREE_MONKEYS_DB", Path(__file__).resolve().parent / "three_monkeys.db"))
+ROOT_DIR = Path(__file__).resolve().parent.parent
+LEGACY_DB_PATH = Path(__file__).resolve().parent / "three_monkeys.db"
+DB_PATH = Path(os.environ.get("THREE_MONKEYS_DB", ROOT_DIR / "three_monkeys.db"))
 
 
 def get_connection() -> sqlite3.Connection:
@@ -28,6 +31,9 @@ def db_session():
 
 
 def init_db() -> None:
+    if DB_PATH == (ROOT_DIR / "three_monkeys.db") and not DB_PATH.exists() and LEGACY_DB_PATH.exists():
+        shutil.copy2(LEGACY_DB_PATH, DB_PATH)
+
     with db_session() as conn:
         conn.executescript(
             """

@@ -44,6 +44,35 @@ async def register_user(client: httpx.AsyncClient, phone: str = "9876500001", na
     return {"Authorization": f"Bearer {token}"}, r2.json()["user"]
 
 
+def test_unregistered_sign_in_rejected_and_default_db_in_root(tmp_path: Path):
+    import backend.database as db_mod
+    expected_root_db = db_mod.ROOT_DIR / "three_monkeys.db"
+    assert db_mod.LEGACY_DB_PATH.name == "three_monkeys.db"
+    assert expected_root_db.parent == Path(__file__).resolve().parent.parent.parent
+
+    async def run():
+        async with make_client(tmp_path) as client:
+            r_req = await client.post(
+                "/api/auth/request-otp",
+                json={"phone": "9998887776", "mode": "login"},
+            )
+            assert r_req.status_code == 404
+            assert "not registered" in r_req.json()["detail"].lower()
+
+            r_reg_req = await client.post(
+                "/api/auth/request-otp",
+                json={"phone": "9998887776", "mode": "register"},
+            )
+            assert r_reg_req.status_code == 200
+            r_login_attempt = await client.post(
+                "/api/auth/verify-otp",
+                json={"phone": "9998887776", "otp": r_reg_req.json()["demo_otp"], "mode": "login"},
+            )
+            assert r_login_attempt.status_code == 404
+
+    asyncio.run(run())
+
+
 def test_menu_categories_and_non_veg_subtypes(tmp_path: Path):
     async def run():
         async with make_client(tmp_path) as client:

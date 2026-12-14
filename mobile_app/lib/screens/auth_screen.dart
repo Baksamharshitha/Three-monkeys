@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../services/kitchen_store.dart';
 import '../theme/app_theme.dart';
@@ -315,9 +315,21 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
       _errorText = null;
     });
     try {
-      final code = await widget.store.requestOtp(phone);
+      final code = await widget.store.requestOtp(
+        phone,
+        mode: _isRegisterMode ? 'register' : 'login',
+      );
       setState(() => _demoOtp = code);
       _startTimer();
+    } on NotRegisteredException catch (e) {
+      _timer?.cancel();
+      _otpCtrl.clear();
+      setState(() {
+        _demoOtp = null;
+        _resendSec = 0;
+        _isRegisterMode = true;
+        _errorText = '${e.message} Please complete your registration below.';
+      });
     } catch (e) {
       setState(() => _errorText = e.toString().replaceFirst('Exception: ', ''));
     } finally {
@@ -352,8 +364,12 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
         Navigator.of(context).pop();
       }
     } on NotRegisteredException catch (e) {
+      _timer?.cancel();
+      _otpCtrl.clear();
       setState(() {
-        _errorText = e.message;
+        _demoOtp = null;
+        _resendSec = 0;
+        _errorText = '${e.message} Please complete your registration below.';
         _isRegisterMode = true;
       });
     } catch (e) {

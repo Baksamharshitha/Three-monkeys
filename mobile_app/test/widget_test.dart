@@ -32,6 +32,33 @@ void main() {
     expect(find.text('Verify OTP & Register'), findsOneWidget);
   });
 
+  testWidgets('Sign In with unregistered mobile redirects user to Register with message', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(ThreeMonkeysApp(store: store));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+
+    await tester.tap(find.text('Sign In'));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Welcome Back'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, '9998887776');
+    await tester.ensureVisible(find.text('Request OTP'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Request OTP'));
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('not registered yet'), findsOneWidget);
+    expect(find.text('Create Your Account'), findsOneWidget);
+    expect(find.text('Verify OTP & Register'), findsOneWidget);
+  });
+
   testWidgets('Home shows orbital wheel without banners when no active plan and shows active plan when subscribed',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
