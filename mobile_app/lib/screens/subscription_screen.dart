@@ -20,7 +20,53 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   String? _planType;
   late String _category;
   late String _nonVegType;
+  DateTime? _startDate;
   bool _submitting = false;
+
+  DateTime get _todayOnly {
+    final now = widget.store.currentKitchenTime;
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  DateTime get _tomorrowOnly => _todayOnly.add(const Duration(days: 1));
+
+  bool get _canBookDailyToday => widget.store.currentKitchenTime.hour < 10;
+
+  DateTime get _minAllowedDate =>
+      (_planType == 'daily' && !_canBookDailyToday) ? _tomorrowOnly : _todayOnly;
+
+  DateTime get _effectiveStartDate {
+    final minD = _minAllowedDate;
+    final cur = _startDate;
+    if (cur == null || cur.isBefore(minD)) return minD;
+    return cur;
+  }
+
+  void _selectPlanTier(String planKey) {
+    setState(() {
+      _planType = planKey;
+      final minD = (planKey == 'daily' && !_canBookDailyToday) ? _tomorrowOnly : _todayOnly;
+      if (_startDate == null || _startDate!.isBefore(minD)) {
+        _startDate = minD;
+      }
+    });
+  }
+
+  Future<void> _pickPlanStartDate() async {
+    final minD = _minAllowedDate;
+    final initial = _effectiveStartDate.isBefore(minD) ? minD : _effectiveStartDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: minD,
+      lastDate: _todayOnly.add(const Duration(days: 60)),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _startDate = DateTime(picked.year, picked.month, picked.day);
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -37,6 +83,20 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         const SnackBar(
           content: Text('Please select a Daily, Weekly, or Monthly plan first.'),
           backgroundColor: AppColors.royalBlue,
+        ),
+      );
+      return;
+    }
+
+    final chosenStartDate = _effectiveStartDate;
+    final chosenStartIso = DateFormat('yyyy-MM-dd').format(chosenStartDate);
+    if (chosenPlan == 'daily' &&
+        chosenStartIso == DateFormat('yyyy-MM-dd').format(_todayOnly) &&
+        !_canBookDailyToday) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Today is closed after 10:00 AM for Daily Plan. Please select an upcoming date.'),
+          backgroundColor: AppColors.nonVegRed,
         ),
       );
       return;
@@ -80,7 +140,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                '${chosenPlan.toUpperCase()} \u2022 ${categoryLabel(_category)}${(_category == 'non_veg' || _category == 'gym_non_veg') ? ' (${nonVegLabel(_nonVegType)})' : ''} \u2022 1:00 PM Lunch',
+                '${chosenPlan.toUpperCase()} \u2022 ${categoryLabel(_category)}${(_category == 'non_veg' || _category == 'gym_non_veg') ? ' (${nonVegLabel(_nonVegType)})' : ''} \u2022 $chosenStartIso \u2022 1:00 PM Lunch',
                 style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
               ),
               const SizedBox(height: 16),
@@ -167,13 +227,13 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         category: _category,
         nonVegType: _nonVegType,
         mealSlot: 'lunch',
-        startDate: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+        startDate: chosenStartIso,
         paymentMethod: confirmed,
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Subscription activated! Your meal arrives by 1:00 PM.'),
+          SnackBar(
+            content: Text('Subscription activated starting $chosenStartIso! Meal arrives by 1:00 PM.'),
             backgroundColor: AppColors.royalBlue,
           ),
         );
@@ -269,7 +329,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   price: widget.store.computePlanPrice('daily', _category, 'lunch'),
                   days: 1,
                   selected: _planType == 'daily',
-                  onTap: () => setState(() => _planType = 'daily'),
+                  onTap: () => _selectPlanTier('daily'),
                 ),
               ),
               const SizedBox(height: 10),
@@ -282,7 +342,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   price: widget.store.computePlanPrice('weekly', _category, 'lunch'),
                   days: 7,
                   selected: _planType == 'weekly',
-                  onTap: () => setState(() => _planType = 'weekly'),
+                  onTap: () => _selectPlanTier('weekly'),
                 ),
               ),
               const SizedBox(height: 10),
@@ -295,7 +355,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   price: widget.store.computePlanPrice('monthly', _category, 'lunch'),
                   days: 30,
                   selected: _planType == 'monthly',
-                  onTap: () => setState(() => _planType = 'monthly'),
+                  onTap: () => _selectPlanTier('monthly'),
                 ),
               ),
 
@@ -421,6 +481,145 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   }).toList(),
                 ),
               ],
+
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: selectedPlan == 'daily' ? AppColors.royalBlue : AppColors.border,
+                    width: selectedPlan == 'daily' ? 1.5 : 1,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            selectedPlan == 'daily'
+                                ? 'Select Meal Date (Daily Trial)'
+                                : 'Plan Start Date',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14.5,
+                              color: AppColors.navyDeep,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: _canBookDailyToday
+                                ? AppColors.vegGreen.withValues(alpha: 0.12)
+                                : AppColors.nonVegRed.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _canBookDailyToday
+                                ? '12 AM – 10 AM Open'
+                                : 'Today Blocked >10 AM',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: _canBookDailyToday ? AppColors.vegGreen : AppColors.nonVegRed,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      selectedPlan == 'daily'
+                          ? (_canBookDailyToday
+                              ? 'Booking between 12:00 AM and 10:00 AM — select Today or an upcoming date.'
+                              : 'Today is closed after 10:00 AM for 1:00 PM lunch. Select Tomorrow or an upcoming date.')
+                          : 'Meals begin on the selected date at 1:00 PM.',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: _effectiveStartDate == _todayOnly
+                                  ? AppColors.royalBlue
+                                  : AppColors.white,
+                              foregroundColor: _effectiveStartDate == _todayOnly
+                                  ? Colors.white
+                                  : AppColors.royalBlue,
+                              side: BorderSide(
+                                color: (selectedPlan == 'daily' && !_canBookDailyToday)
+                                    ? AppColors.border
+                                    : AppColors.royalBlue,
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: (selectedPlan == 'daily' && !_canBookDailyToday)
+                                ? null
+                                : () => setState(() => _startDate = _todayOnly),
+                            child: Text(
+                              (selectedPlan == 'daily' && !_canBookDailyToday)
+                                  ? 'Today Closed'
+                                  : 'Today',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: _effectiveStartDate == _tomorrowOnly
+                                  ? AppColors.royalBlue
+                                  : AppColors.white,
+                              foregroundColor: _effectiveStartDate == _tomorrowOnly
+                                  ? Colors.white
+                                  : AppColors.royalBlue,
+                              side: const BorderSide(color: AppColors.royalBlue),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: () => setState(() => _startDate = _tomorrowOnly),
+                            child: const Text('Tomorrow', style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.royalBlue,
+                              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: _pickPlanStartDate,
+                            icon: const Icon(Icons.date_range_rounded, size: 15),
+                            label: Text(
+                              DateFormat('dd MMM').format(_effectiveStartDate),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
 
               const SizedBox(height: 12),
               Container(

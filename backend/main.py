@@ -1,5 +1,8 @@
 import base64
+import hashlib
+import hmac
 import json
+import os
 import random
 import secrets
 import sys
@@ -14,16 +17,21 @@ _ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
+import razorpay
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 UPLOAD_BANNERS_DIR = Path(__file__).resolve().parent / "uploads" / "banners"
 UPLOAD_BANNERS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOAD_ADDONS_DIR = Path(__file__).resolve().parent / "uploads" / "addons"
 UPLOAD_ADDONS_DIR.mkdir(parents=True, exist_ok=True)
 ADMIN_LOGO_PATH = Path(__file__).resolve().parent.parent / "mobile_app" / "assets" / "images" / "app_logo_icon.png"
+CUSTOMER_ASSETS_DIR = Path(__file__).resolve().parent.parent / "mobile_app" / "assets" / "images"
 
 
 def _save_uploaded_image(data_url: str | None, target_dir: Path, prefix: str, url_prefix: str) -> str:
@@ -38,6 +46,7 @@ def _save_uploaded_image(data_url: str | None, target_dir: Path, prefix: str, ur
     return f"{url_prefix}/{filename}"
 
 from backend.admin_web import render_admin_page
+from backend.customer_web import render_customer_web
 from backend.database import db_session, init_db
 from backend.logic import (
     BASE_PLAN_PRICING,
@@ -67,11 +76,14 @@ async def lifespan(_: FastAPI):
     yield
 
 
+_cors_raw = os.getenv("CORS_ALLOW_ORIGINS", "*").strip()
+_cors_origins = ["*"] if _cors_raw == "*" else [o.strip() for o in _cors_raw.split(",") if o.strip()]
+
 app = FastAPI(title="Three Monkeys Cloud Kitchen API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -155,6 +167,33 @@ class AddonOrderItemIn(BaseModel):
 class CreateAddonOrderIn(BaseModel):
     items: list[AddonOrderItemIn]
     payment_method: str = "UPI"
+
+
+class CreateOrderIn(BaseModel):
+    amount: int | None = None
+    currency: str = "INR"
+    receipt: str | None = None
+    order_type: str | None = None
+    plan_type: str | None = None
+    category: str | None = None
+    non_veg_type: str = "none"
+    meal_slot: str = "lunch"
+    start_date: str | None = None
+    items: list[AddonOrderItemIn] = Field(default_factory=list)
+
+
+class VerifyPaymentIn(BaseModel):
+    razorpay_order_id: str | None = None
+    razorpay_payment_id: str | None = None
+    razorpay_signature: str | None = None
+    order_type: str | None = None
+    plan_type: str | None = None
+    category: str | None = None
+    non_veg_type: str = "none"
+    meal_slot: str = "lunch"
+    start_date: str | None = None
+    payment_method: str = "Razorpay"
+    items: list[AddonOrderItemIn] = Field(default_factory=list)
 
 
 class AdminLoginIn(BaseModel):
@@ -264,6 +303,80 @@ def normalize_phone(raw: str) -> str:
     return f"+{digits}" if digits else raw.strip()
 
 
+def optional_user(authorization: str | None = Header(default=None)) -> dict[str, Any] | None:
+    if not authorization:
+        return None
+    return require_user(authorization)
+
+
+def get_razorpay_mode() -> str:
+    mode = os.getenv("RAZORPAY_MODE", "").strip().lower()
+    if mode in ("test", "live"):
+        return mode
+    fallback_key = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    return "live" if fallback_key.startswith("rzp_live_") else "test"
+
+
+def get_razorpay_credentials(mode_override: str | None = None) -> tuple[str, str]:
+    mode = (mode_override or get_razorpay_mode()).strip().lower()
+    if mode == "live":
+        key_id = os.getenv("RAZORPAY_LIVE_KEY_ID", "").strip() or os.getenv("RAZORPAY_KEY_ID", "").strip()
+        key_secret = os.getenv("RAZORPAY_LIVE_KEY_SECRET", "").strip() or os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    else:
+        key_id = os.getenv("RAZORPAY_TEST_KEY_ID", "").strip() or os.getenv("RAZORPAY_KEY_ID", "").strip()
+        key_secret = os.getenv("RAZORPAY_TEST_KEY_SECRET", "").strip() or os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    if not key_id or not key_secret:
+        raise HTTPException(status_code=401, detail=f"Razorpay {mode} credentials are not configured")
+    return key_id, key_secret
+
+
+def get_payment_methods_config() -> list[str]:
+    raw = os.getenv("PAYMENT_METHODS_ENABLED", "upi,card,netbanking,wallet")
+    valid = {"upi", "card", "netbanking", "wallet", "emi", "paylater"}
+    methods = [m.strip().lower() for m in raw.split(",") if m.strip().lower() in valid]
+    return methods or ["upi", "card", "netbanking", "wallet"]
+
+
+def get_fcm_config() -> dict[str, Any]:
+    project_id = os.getenv("FCM_PROJECT_ID", "").strip()
+    send_tmpl = os.getenv("FCM_SEND_URL", "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send").strip()
+    return {
+        "enabled": os.getenv("FCM_ENABLED", "false").strip().lower() in ("1", "true", "yes"),
+        "project_id": project_id,
+        "api_base_url": os.getenv("FCM_API_BASE_URL", "https://fcm.googleapis.com").strip(),
+        "send_url": send_tmpl.replace("{project_id}", project_id or "{project_id}"),
+        "legacy_send_url": os.getenv("FCM_LEGACY_SEND_URL", "https://fcm.googleapis.com/fcm/send").strip(),
+        "server_key_configured": bool(os.getenv("FCM_SERVER_KEY", "").strip()),
+        "service_account_path": os.getenv("FCM_SERVICE_ACCOUNT_PATH", "").strip(),
+    }
+
+
+def get_public_web_config() -> dict[str, Any]:
+    mode = get_razorpay_mode()
+    try:
+        rzp_key_id, _ = get_razorpay_credentials(mode)
+    except HTTPException:
+        rzp_key_id = ""
+    fcm = get_fcm_config()
+    return {
+        "public_api_base_url": os.getenv("PUBLIC_API_BASE_URL", "http://127.0.0.1:8000").strip(),
+        "ws_notifications_path": os.getenv("WS_NOTIFICATIONS_PATH", "/ws/notifications").strip(),
+        "razorpay_mode": mode,
+        "razorpay_key_id": rzp_key_id,
+        "razorpay_currency": os.getenv("RAZORPAY_CURRENCY", "INR").strip().upper() or "INR",
+        "razorpay_checkout_script_url": os.getenv("RAZORPAY_CHECKOUT_SCRIPT_URL", "https://checkout.razorpay.com/v1/checkout.js").strip(),
+        "payment_methods_enabled": get_payment_methods_config(),
+        "fcm_enabled": fcm["enabled"],
+        "fcm_project_id": fcm["project_id"],
+        "support_email": os.getenv("BRAND_SUPPORT_EMAIL", "support@threemonkeys.kitchen").strip(),
+        "social": {
+            "instagram": os.getenv("SOCIAL_INSTAGRAM_URL", "https://instagram.com").strip(),
+            "facebook": os.getenv("SOCIAL_FACEBOOK_URL", "https://facebook.com").strip(),
+            "youtube": os.getenv("SOCIAL_YOUTUBE_URL", "https://youtube.com").strip(),
+        },
+    }
+
+
 def require_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or invalid auth token")
@@ -309,6 +422,29 @@ def serialize_subscription(conn, sub_row) -> dict[str, Any]:
     cal = build_subscription_calendar(sub_row, holds, date.today())
     d = dict(sub_row)
     d["plan_meta"] = PLAN_META.get(d["plan_type"], {})
+    nv_key = d.get("non_veg_type") or "none"
+    menu_row = conn.execute(
+        """
+        SELECT title, items_json FROM daily_menus
+        WHERE category = ? AND non_veg_type = ? AND menu_date = ?
+        ORDER BY id DESC LIMIT 1
+        """,
+        (d["category"], nv_key, date.today().isoformat()),
+    ).fetchone()
+    if not menu_row:
+        menu_row = conn.execute(
+            """
+            SELECT title, items_json FROM daily_menus
+            WHERE category = ? AND non_veg_type = ?
+            ORDER BY menu_date DESC, id DESC LIMIT 1
+            """,
+            (d["category"], nv_key),
+        ).fetchone()
+    d["menu_title"] = menu_row["title"] if menu_row else d["category"].replace("_", " ").title()
+    try:
+        d["menu_items"] = json.loads(menu_row["items_json"]) if menu_row else []
+    except Exception:
+        d["menu_items"] = []
     d.update(cal)
     return d
 
@@ -367,12 +503,13 @@ def verify_otp(payload: VerifyOtpIn):
             (phone,),
         ).fetchone()
 
-        # Allow the generated OTP (or universal sandbox test OTP 123456 if a row exists)
+        # Allow the generated OTP (or configured test OTP from .env if a row exists)
+        test_otp = os.getenv("TEST_OTP_CODE", "123456").strip()
         if not row:
             raise HTTPException(status_code=400, detail="Please request an OTP first")
         if row["expires_at"] < now_iso:
             raise HTTPException(status_code=400, detail="OTP expired. Please request a new one")
-        if row["code"] != otp_clean and otp_clean != "123456":
+        if row["code"] != otp_clean and (not test_otp or otp_clean != test_otp):
             raise HTTPException(status_code=400, detail="Invalid OTP code")
 
         existing = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
@@ -526,10 +663,49 @@ def get_today_menu(category: str | None = None, non_veg_type: str | None = None)
         }
 
 
+@app.get("/api/menu/item/{category}")
+def get_menu_item_detail(category: str, non_veg_type: str | None = None):
+    if category not in VALID_CATEGORIES:
+        raise HTTPException(status_code=404, detail="Meal category not found")
+    today_str = date.today().isoformat()
+    with db_session() as conn:
+        now_dt, _ = get_kitchen_now(conn)
+        nv_resolved = normalize_non_veg_type(category, non_veg_type)
+        rows = conn.execute(
+            "SELECT * FROM daily_menus WHERE menu_date = ? AND category = ? ORDER BY non_veg_type, meal_slot",
+            (today_str, category),
+        ).fetchall()
+        visible = []
+        for r in rows:
+            if not is_menu_visible_at(r["publish_time"], r["is_scheduled"], now_dt):
+                continue
+            d = dict(r)
+            d["items"] = json.loads(d.pop("items_json"))
+            visible.append(d)
+
+        selected = next((m for m in visible if m["non_veg_type"] == nv_resolved), None)
+        if not selected and visible:
+            selected = visible[0]
+        pricing = get_pricing_matrix(conn).get(category, BASE_PLAN_PRICING[category])
+        return {
+            "date": today_str,
+            "category": category,
+            "non_veg_type": nv_resolved,
+            "menu": selected,
+            "variants": visible,
+            "pricing": pricing,
+            "delivery_note": "Your meal will come to your plate at 1:00 PM",
+        }
+
+
 @app.get("/api/plans")
 def get_plans():
     with db_session() as conn:
         pricing = get_pricing_matrix(conn)
+        kitchen_now, is_demo = get_kitchen_now(conn)
+    today_d = kitchen_now.date()
+    can_book_today = kitchen_now.hour < 10
+    min_daily_date = today_d if can_book_today else (today_d + timedelta(days=1))
     plans = []
     for p_key in VALID_PLAN_TYPES:
         meta = PLAN_META[p_key]
@@ -540,7 +716,44 @@ def get_plans():
                 "pricing": pricing,
             }
         )
-    return {"plans": plans, "pricing": pricing}
+    return {
+        "plans": plans,
+        "pricing": pricing,
+        "daily_booking_window": {
+            "kitchen_time": kitchen_now.strftime("%H:%M"),
+            "cutoff_time": "10:00",
+            "can_book_today": can_book_today,
+            "today_date": today_d.isoformat(),
+            "min_start_date": min_daily_date.isoformat(),
+            "is_demo_clock": is_demo,
+        },
+    }
+
+
+def resolve_subscription_start_date(conn: Any, plan_type: str, start_date_str: str | None) -> date:
+    """Enforce 12:00 AM–10:00 AM same-day cutoff for Daily plans and validate upcoming dates."""
+    kitchen_now, _ = get_kitchen_now(conn)
+    today_d = kitchen_now.date()
+    is_before_10am = kitchen_now.hour < 10
+    min_daily_d = today_d if is_before_10am else (today_d + timedelta(days=1))
+
+    if start_date_str and start_date_str.strip():
+        try:
+            start_d = date.fromisoformat(start_date_str.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid start_date format (expected YYYY-MM-DD)") from exc
+    else:
+        start_d = min_daily_d if plan_type == "daily" else today_d
+
+    if start_d < today_d:
+        raise HTTPException(status_code=400, detail="Start date cannot be in the past")
+
+    if plan_type == "daily" and start_d == today_d and not is_before_10am:
+        raise HTTPException(
+            status_code=400,
+            detail="Same-day Daily plan booking is open between 12:00 AM and 10:00 AM only. Today is closed for 1:00 PM delivery — please pick an upcoming date.",
+        )
+    return start_d
 
 
 # ---------- Subscription & Hold Endpoints ----------
@@ -559,77 +772,173 @@ def get_active_subscription(user: dict[str, Any] = Depends(require_user)):
         }
 
 
-@app.post("/api/subscriptions")
-def create_subscription(payload: CreateSubscriptionIn, user: dict[str, Any] = Depends(require_user)):
-    if payload.plan_type not in VALID_PLAN_TYPES:
+def _activate_subscription_in_db(
+    conn: Any,
+    user_id: int,
+    plan_type: str,
+    category: str,
+    non_veg_type: str,
+    meal_slot: str,
+    start_date_str: str | None,
+    payment_method: str,
+    pay_ref: str,
+) -> dict[str, Any]:
+    if plan_type not in VALID_PLAN_TYPES:
         raise HTTPException(status_code=400, detail="Invalid plan type (must be daily, weekly, or monthly)")
-    if payload.category not in VALID_CATEGORIES:
+    if category not in VALID_CATEGORIES:
         raise HTTPException(status_code=400, detail="Invalid food category")
-    if payload.meal_slot not in VALID_MEAL_SLOTS:
+    if meal_slot not in VALID_MEAL_SLOTS:
         raise HTTPException(status_code=400, detail="Invalid meal slot")
 
-    nv_type = normalize_non_veg_type(payload.category, payload.non_veg_type)
-    start_d = date.fromisoformat(payload.start_date) if payload.start_date else date.today()
-    if start_d < date.today():
-        raise HTTPException(status_code=400, detail="Start date cannot be in the past")
+    nv_type = normalize_non_veg_type(category, non_veg_type)
+    start_d = resolve_subscription_start_date(conn, plan_type, start_date_str)
 
-    duration = PLAN_DURATION_DAYS[payload.plan_type]
+    duration = PLAN_DURATION_DAYS[plan_type]
     base_end = start_d + timedelta(days=duration - 1)
     now_iso = datetime.now().isoformat(timespec="seconds")
-    pay_ref = f"TM-{payload.payment_method.upper()[:3]}-{random.randint(100000, 999999)}"
 
-    with db_session() as conn:
-        pricing = get_pricing_matrix(conn)
-        amount = compute_plan_price(payload.plan_type, payload.category, payload.meal_slot, pricing)
-        # Mark previous active subscriptions superseded if starting a new one
-        conn.execute(
-            "UPDATE subscriptions SET status = 'completed' WHERE user_id = ? AND status = 'active'",
-            (user["id"],),
+    pricing = get_pricing_matrix(conn)
+    amount = compute_plan_price(plan_type, category, meal_slot, pricing)
+    conn.execute(
+        "UPDATE subscriptions SET status = 'completed' WHERE user_id = ? AND status = 'active'",
+        (user_id,),
+    )
+    conn.execute(
+        """
+        INSERT INTO subscriptions (
+            user_id, plan_type, category, non_veg_type, meal_slot,
+            start_date, duration_days, base_end_date, effective_end_date,
+            amount_paid, payment_method, payment_ref, status, today_kitchen_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'preparing', ?)
+        """,
+        (
+            user_id,
+            plan_type,
+            category,
+            nv_type,
+            meal_slot,
+            start_d.isoformat(),
+            duration,
+            base_end.isoformat(),
+            base_end.isoformat(),
+            amount,
+            payment_method,
+            pay_ref,
+            now_iso,
+        ),
+    )
+    sub_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "UPDATE users SET preferred_category = ?, preferred_non_veg = ? WHERE id = ?",
+        (category, nv_type, user_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO notifications (title, body, notif_type, category, target_user_id, created_at)
+        VALUES (?, ?, 'subscription', ?, ?, ?)
+        """,
+        (
+            f"{PLAN_META[plan_type]['name']} Activated!",
+            f"Your {category.replace('_', ' ').title()} plan ({meal_slot}) is active until {base_end.isoformat()}. Add-ons are now unlocked before 11:00 AM!",
+            category,
+            user_id,
+            now_iso,
+        ),
+    )
+    sub_row = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
+    return serialize_subscription(conn, sub_row)
+
+
+def _compute_addons_checkout(conn: Any, user_id: int, items: list[AddonOrderItemIn]) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
+    if not items:
+        raise HTTPException(status_code=400, detail="Add at least one add-on item")
+    sub = get_active_subscription_for_user(conn, user_id)
+    if not sub:
+        raise HTTPException(
+            status_code=403,
+            detail="Active subscription required to view or book add-ons",
         )
-        conn.execute(
-            """
-            INSERT INTO subscriptions (
-                user_id, plan_type, category, non_veg_type, meal_slot,
-                start_date, duration_days, base_end_date, effective_end_date,
-                amount_paid, payment_method, payment_ref, status, today_kitchen_status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'preparing', ?)
-            """,
-            (
+    window = get_addon_window_status(conn)
+    if not window["is_before_cutoff"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Add-ons can only be booked and paid before {window['cutoff_time']} AM (current kitchen time: {window['kitchen_time']}).",
+        )
+    order_items = []
+    total = 0.0
+    for item in items:
+        addon = conn.execute(
+            "SELECT * FROM addons WHERE id = ? AND is_available = 1",
+            (item.addon_id,),
+        ).fetchone()
+        if not addon:
+            raise HTTPException(status_code=404, detail=f"Add-on #{item.addon_id} unavailable")
+        line_total = float(addon["price"]) * item.quantity
+        total += line_total
+        order_items.append(
+            {
+                "addon_id": addon["id"],
+                "name": addon["name"],
+                "quantity": item.quantity,
+                "unit_price": float(addon["price"]),
+                "line_total": line_total,
+            }
+        )
+    return sub, order_items, total
+
+
+def _create_addon_order_in_db(
+    conn: Any,
+    user_id: int,
+    items: list[AddonOrderItemIn],
+    payment_method: str,
+    pay_ref: str,
+) -> dict[str, Any]:
+    sub, order_items, total = _compute_addons_checkout(conn, user_id, items)
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    today_str = date.today().isoformat()
+    conn.execute(
+        """
+        INSERT INTO addon_orders (
+            user_id, subscription_id, order_date, items_json,
+            total_amount, payment_method, payment_ref, payment_status, kitchen_status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', 'preparing', ?)
+        """,
+        (
+            user_id,
+            sub["id"],
+            today_str,
+            json.dumps(order_items),
+            total,
+            payment_method,
+            pay_ref,
+            now_iso,
+        ),
+    )
+    order_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    row = conn.execute("SELECT * FROM addon_orders WHERE id = ?", (order_id,)).fetchone()
+    out = dict(row)
+    out["items"] = json.loads(out.pop("items_json"))
+    return out
+
+
+@app.post("/api/subscriptions")
+def create_subscription(payload: CreateSubscriptionIn, user: dict[str, Any] = Depends(require_user)):
+    pay_ref = f"TM-{payload.payment_method.upper()[:3]}-{random.randint(100000, 999999)}"
+    with db_session() as conn:
+        return {
+            "subscription": _activate_subscription_in_db(
+                conn,
                 user["id"],
                 payload.plan_type,
                 payload.category,
-                nv_type,
+                payload.non_veg_type,
                 payload.meal_slot,
-                start_d.isoformat(),
-                duration,
-                base_end.isoformat(),
-                base_end.isoformat(),
-                amount,
+                payload.start_date,
                 payload.payment_method,
                 pay_ref,
-                now_iso,
-            ),
-        )
-        sub_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-        conn.execute(
-            "UPDATE users SET preferred_category = ?, preferred_non_veg = ? WHERE id = ?",
-            (payload.category, nv_type, user["id"]),
-        )
-        conn.execute(
-            """
-            INSERT INTO notifications (title, body, notif_type, category, target_user_id, created_at)
-            VALUES (?, ?, 'subscription', ?, ?, ?)
-            """,
-            (
-                f"{PLAN_META[payload.plan_type]['name']} Activated!",
-                f"Your {payload.category.replace('_', ' ').title()} plan ({payload.meal_slot}) is active until {base_end.isoformat()}. Add-ons are now unlocked before 11:00 AM!",
-                payload.category,
-                user["id"],
-                now_iso,
-            ),
-        )
-        sub_row = conn.execute("SELECT * FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
-        return {"subscription": serialize_subscription(conn, sub_row)}
+            )
+        }
 
 
 @app.post("/api/subscriptions/{sub_id}/hold")
@@ -775,74 +1084,143 @@ def list_addons(user: dict[str, Any] = Depends(require_user)):
 
 @app.post("/api/addons/order")
 def place_addon_order(payload: CreateAddonOrderIn, user: dict[str, Any] = Depends(require_user)):
-    if not payload.items:
-        raise HTTPException(status_code=400, detail="Add at least one add-on item")
-
+    pay_ref = f"TM-ADD-{random.randint(100000, 999999)}"
     with db_session() as conn:
-        sub = get_active_subscription_for_user(conn, user["id"])
-        if not sub:
-            raise HTTPException(
-                status_code=403,
-                detail="Active subscription required to view or book add-ons",
-            )
-
-        window = get_addon_window_status(conn)
-        if not window["is_before_cutoff"]:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Add-ons can only be booked and paid before {window['cutoff_time']} AM (current kitchen time: {window['kitchen_time']}).",
-            )
-
-        order_items = []
-        total = 0.0
-        for item in payload.items:
-            addon = conn.execute(
-                "SELECT * FROM addons WHERE id = ? AND is_available = 1",
-                (item.addon_id,),
-            ).fetchone()
-            if not addon:
-                raise HTTPException(status_code=404, detail=f"Add-on #{item.addon_id} unavailable")
-            line_total = float(addon["price"]) * item.quantity
-            total += line_total
-            order_items.append(
-                {
-                    "addon_id": addon["id"],
-                    "name": addon["name"],
-                    "quantity": item.quantity,
-                    "unit_price": float(addon["price"]),
-                    "line_total": line_total,
-                }
-            )
-
-        now_iso = datetime.now().isoformat(timespec="seconds")
-        today_str = date.today().isoformat()
-        pay_ref = f"TM-ADD-{random.randint(100000, 999999)}"
-        conn.execute(
-            """
-            INSERT INTO addon_orders (
-                user_id, subscription_id, order_date, items_json,
-                total_amount, payment_method, payment_ref, payment_status, kitchen_status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', 'preparing', ?)
-            """,
-            (
-                user["id"],
-                sub["id"],
-                today_str,
-                json.dumps(order_items),
-                total,
-                payload.payment_method,
-                pay_ref,
-                now_iso,
-            ),
-        )
-        order_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-        row = conn.execute("SELECT * FROM addon_orders WHERE id = ?", (order_id,)).fetchone()
-        out = dict(row)
-        out["items"] = json.loads(out.pop("items_json"))
+        out = _create_addon_order_in_db(conn, user["id"], payload.items, payload.payment_method, pay_ref)
         return {"message": "Add-on booked & paid!", "order": out}
 
 
+# ---------- Razorpay Standard Checkout Endpoints ----------
+
+@app.post("/api/create-order")
+def create_razorpay_order(
+    payload: CreateOrderIn,
+    user: dict[str, Any] | None = Depends(optional_user),
+):
+    key_id, key_secret = get_razorpay_credentials()
+
+    amount_paise = payload.amount
+    receipt = payload.receipt or f"tm_rcpt_{uuid.uuid4().hex[:12]}"
+
+    if payload.order_type == "subscription":
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required for subscription checkout")
+        if payload.plan_type not in VALID_PLAN_TYPES or payload.category not in VALID_CATEGORIES:
+            raise HTTPException(status_code=400, detail="Valid plan_type and category are required")
+        with db_session() as conn:
+            resolve_subscription_start_date(conn, payload.plan_type, payload.start_date)
+            pricing = get_pricing_matrix(conn)
+            amount_paise = int(round(compute_plan_price(payload.plan_type, payload.category, payload.meal_slot, pricing) * 100))
+        receipt = payload.receipt or f"tm_sub_{user['id']}_{uuid.uuid4().hex[:8]}"
+    elif payload.order_type == "addon":
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required for add-on checkout")
+        with db_session() as conn:
+            _, _, total = _compute_addons_checkout(conn, user["id"], payload.items)
+            amount_paise = int(round(total * 100))
+        receipt = payload.receipt or f"tm_add_{user['id']}_{uuid.uuid4().hex[:8]}"
+
+    if amount_paise is None or amount_paise < 100:
+        raise HTTPException(status_code=400, detail="Minimum order amount is 100 paise (INR 1.00)")
+
+    default_currency = os.getenv("RAZORPAY_CURRENCY", "INR").strip().upper() or "INR"
+    try:
+        client = razorpay.Client(auth=(key_id, key_secret))
+        order = client.order.create(
+            {
+                "amount": int(amount_paise),
+                "currency": (payload.currency or default_currency).upper(),
+                "receipt": receipt[:40],
+            }
+        )
+    except razorpay.errors.BadRequestError as exc:
+        msg = str(exc)
+        if "auth" in msg.lower() or "401" in msg:
+            raise HTTPException(status_code=401, detail="Razorpay authentication failed") from exc
+        raise HTTPException(status_code=500, detail=f"Razorpay API error: {msg}") from exc
+    except Exception as exc:
+        msg = str(exc)
+        if "authentication" in msg.lower() or "401" in msg:
+            raise HTTPException(status_code=401, detail="Razorpay authentication failed") from exc
+        raise HTTPException(status_code=500, detail=f"Razorpay API error: {msg}") from exc
+
+    return {
+        "order_id": order["id"],
+        "amount": order["amount"],
+        "currency": order["currency"],
+        "key_id": key_id,
+        "mode": get_razorpay_mode(),
+        "payment_methods_enabled": get_payment_methods_config(),
+    }
+
+
+@app.post("/api/verify-payment")
+def verify_razorpay_payment(
+    payload: VerifyPaymentIn,
+    user: dict[str, Any] | None = Depends(optional_user),
+):
+    order_id = (payload.razorpay_order_id or "").strip()
+    payment_id = (payload.razorpay_payment_id or "").strip()
+    signature = (payload.razorpay_signature or "").strip()
+    if not order_id or not payment_id or not signature:
+        raise HTTPException(status_code=400, detail="Missing razorpay_order_id, razorpay_payment_id, or razorpay_signature")
+
+    _, key_secret = get_razorpay_credentials()
+    expected = hmac.new(
+        key_secret.encode("utf-8"),
+        f"{order_id}|{payment_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=400, detail="Payment signature mismatch")
+
+    response: dict[str, Any] = {
+        "verified": True,
+        "status": "paid",
+        "order_id": order_id,
+        "payment_id": payment_id,
+    }
+
+    if payload.order_type == "subscription":
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required to activate subscription")
+        with db_session() as conn:
+            sub = _activate_subscription_in_db(
+                conn,
+                user["id"],
+                payload.plan_type or "",
+                payload.category or "",
+                payload.non_veg_type,
+                payload.meal_slot,
+                payload.start_date,
+                payload.payment_method or "Razorpay",
+                payment_id,
+            )
+            response["subscription"] = sub
+    elif payload.order_type == "addon":
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required to book add-ons")
+        with db_session() as conn:
+            order = _create_addon_order_in_db(
+                conn,
+                user["id"],
+                payload.items,
+                payload.payment_method or "Razorpay",
+                payment_id,
+            )
+            response["order"] = order
+            response["message"] = "Add-on booked & paid via Razorpay!"
+
+    return response
+
+
 # ---------- Public Banners Endpoints ----------
+
+@app.get("/api/config/public")
+def get_public_config():
+    return get_public_web_config()
+
 
 @app.get("/api/banners")
 def list_public_banners():
@@ -1537,6 +1915,56 @@ def admin_set_clock(payload: AdminClockSettingsIn):
 
 
 # ---------- Built-In Multi-URL Web Admin Console (Sidebar Navigation) ----------
+
+@app.get("/", response_class=HTMLResponse)
+@app.get("/app", response_class=HTMLResponse)
+@app.get("/web", response_class=HTMLResponse)
+def web_customer_landing():
+    return render_customer_web("landing")
+
+
+@app.get("/home", response_class=HTMLResponse)
+@app.get("/menu", response_class=HTMLResponse)
+def web_customer_home_page():
+    return render_customer_web("menu")
+
+
+@app.get("/meal", response_class=HTMLResponse)
+@app.get("/meal/{category}", response_class=HTMLResponse)
+def web_customer_meal_detail(category: str = "veg"):
+    cat_safe = category if category in VALID_CATEGORIES else "veg"
+    return render_customer_web("detail", category=cat_safe)
+
+
+@app.get("/plans", response_class=HTMLResponse)
+def web_customer_plans_page():
+    return render_customer_web("plans")
+
+
+@app.get("/addons", response_class=HTMLResponse)
+def web_customer_addons_page():
+    return render_customer_web("addons")
+
+
+@app.get("/profile", response_class=HTMLResponse)
+def web_customer_profile_page():
+    return render_customer_web("profile")
+
+
+@app.get("/login", response_class=HTMLResponse)
+@app.get("/register", response_class=HTMLResponse)
+def web_customer_login():
+    return render_customer_web("login")
+
+
+@app.get("/web/assets/{filename}")
+def serve_customer_asset(filename: str):
+    safe_name = Path(filename).name
+    target = CUSTOMER_ASSETS_DIR / safe_name
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Web asset not found")
+    return FileResponse(str(target))
+
 
 @app.get("/admin/logo.png")
 def web_admin_logo():

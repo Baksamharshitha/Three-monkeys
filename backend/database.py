@@ -5,9 +5,14 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT_DIR / ".env")
+
 LEGACY_DB_PATH = Path(__file__).resolve().parent / "three_monkeys.db"
-DB_PATH = Path(os.environ.get("THREE_MONKEYS_DB", ROOT_DIR / "three_monkeys.db"))
+_raw_db = os.environ.get("THREE_MONKEYS_DB", str(ROOT_DIR / "three_monkeys.db"))
+DB_PATH = Path(_raw_db) if Path(_raw_db).is_absolute() else (ROOT_DIR / _raw_db)
 
 
 def get_connection() -> sqlite3.Connection:
@@ -231,9 +236,9 @@ def init_db() -> None:
             "addon_cutoff_minute": "0",
             "demo_clock_enabled": "false",
             "demo_clock_time": "09:30",
-            "admin_pin": "1234",
-            "admin_username": "admin",
-            "admin_password": "admin@123",
+            "admin_pin": os.getenv("ADMIN_PIN", "1234"),
+            "admin_username": os.getenv("ADMIN_USERNAME", "admin"),
+            "admin_password": os.getenv("ADMIN_PASSWORD", "admin@123"),
             "kitchen_open_status": "Live Kitchen • Accepting Orders",
         }
         for k, v in defaults.items():

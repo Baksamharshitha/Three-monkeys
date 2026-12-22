@@ -633,22 +633,23 @@ class KitchenStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  DailyMenu? get currentSelectedMenu {
-    final isNv = selectedCategory == 'non_veg' || selectedCategory == 'gym_non_veg';
-    final nvKey = isNv ? selectedNonVegType : 'none';
+  DailyMenu? menuFor(String category, [String nonVegType = 'none', String mealSlot = 'lunch']) {
+    final isNv = category == 'non_veg' || category == 'gym_non_veg';
+    final nvKey = isNv ? nonVegType : 'none';
     final exact = menus.where((m) =>
-        m.category == selectedCategory &&
+        m.category == category &&
         m.nonVegType == nvKey &&
-        m.mealSlot == selectedSlot);
+        m.mealSlot == mealSlot);
     if (exact.isNotEmpty) return exact.first;
 
-    final anySlot = menus.where((m) =>
-        m.category == selectedCategory && m.nonVegType == nvKey);
+    final anySlot = menus.where((m) => m.category == category && m.nonVegType == nvKey);
     if (anySlot.isNotEmpty) return anySlot.first;
 
-    final anyCat = menus.where((m) => m.category == selectedCategory);
+    final anyCat = menus.where((m) => m.category == category);
     return anyCat.isNotEmpty ? anyCat.first : (menus.isNotEmpty ? menus.first : null);
   }
+
+  DailyMenu? get currentSelectedMenu => menuFor(selectedCategory, selectedNonVegType, selectedSlot);
 
   Future<void> fetchActiveSubscription() async {
     if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
@@ -672,6 +673,8 @@ class KitchenStore extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  DateTime get currentKitchenTime => _getLocalKitchenClock();
 
   Future<void> subscribe({
     required String planType,
@@ -700,8 +703,20 @@ class KitchenStore extends ChangeNotifier {
       }
       activeSubscription = SubscriptionRecord.fromJson(body['subscription'] as Map<String, dynamic>);
     } else {
-      final days = planType == 'daily' ? 1 : (planType == 'weekly' ? 7 : 30);
+      final nowClock = _getLocalKitchenClock();
+      final todayOnly = DateTime(nowClock.year, nowClock.month, nowClock.day);
+      final todayIso = DateFormat('yyyy-MM-dd').format(todayOnly);
       final startD = DateTime.parse(startDate);
+      final startIso = DateFormat('yyyy-MM-dd').format(startD);
+      if (DateTime(startD.year, startD.month, startD.day).isBefore(todayOnly)) {
+        throw Exception('Start date cannot be in the past');
+      }
+      if (planType == 'daily' && startIso == todayIso && nowClock.hour >= 10) {
+        throw Exception(
+          'Same-day Daily plan booking is open between 12:00 AM and 10:00 AM only. Please choose an upcoming date.',
+        );
+      }
+      final days = planType == 'daily' ? 1 : (planType == 'weekly' ? 7 : 30);
       final sub = _buildLocalSubscription(
         id: DateTime.now().millisecondsSinceEpoch,
         planType: planType,
@@ -1400,6 +1415,8 @@ class KitchenStore extends ChangeNotifier {
       cursor = cursor.add(const Duration(days: 1));
     }
 
+    final localMenu = menuFor(category, nonVegType == 'none' ? 'chicken' : nonVegType);
+
     return SubscriptionRecord(
       id: id,
       userId: user?.id ?? 1,
@@ -1425,6 +1442,8 @@ class KitchenStore extends ChangeNotifier {
       remainingMeals: max(0, durationDays - delivered),
       todayIsHeld: holdSet.contains(DateFormat('yyyy-MM-dd').format(todayOnly)),
       calendarDays: cal,
+      menuTitle: localMenu?.title,
+      menuItems: localMenu?.items ?? const [],
     );
   }
 

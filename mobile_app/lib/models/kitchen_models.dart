@@ -165,6 +165,8 @@ class SubscriptionRecord {
   final int remainingMeals;
   final bool todayIsHeld;
   final List<CalendarDay> calendarDays;
+  final String? menuTitle;
+  final List<String> menuItems;
 
   SubscriptionRecord({
     required this.id,
@@ -191,6 +193,8 @@ class SubscriptionRecord {
     required this.remainingMeals,
     required this.todayIsHeld,
     required this.calendarDays,
+    this.menuTitle,
+    this.menuItems = const [],
   });
 
   factory SubscriptionRecord.fromJson(Map<String, dynamic> json) => SubscriptionRecord(
@@ -220,6 +224,8 @@ class SubscriptionRecord {
         calendarDays: (json['calendar_days'] as List<dynamic>? ?? [])
             .map((e) => CalendarDay.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
+        menuTitle: json['menu_title']?.toString(),
+        menuItems: (json['menu_items'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
       );
 }
 
