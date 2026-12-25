@@ -26,9 +26,15 @@ import razorpay
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-UPLOAD_BANNERS_DIR = Path(__file__).resolve().parent / "uploads" / "banners"
+_raw_uploads = os.getenv("UPLOADS_DIR", "").strip()
+UPLOADS_BASE_DIR = (
+    (Path(_raw_uploads) if Path(_raw_uploads).is_absolute() else (Path(_ROOT_DIR) / _raw_uploads))
+    if _raw_uploads
+    else (Path(__file__).resolve().parent / "uploads")
+)
+UPLOAD_BANNERS_DIR = UPLOADS_BASE_DIR / "banners"
 UPLOAD_BANNERS_DIR.mkdir(parents=True, exist_ok=True)
-UPLOAD_ADDONS_DIR = Path(__file__).resolve().parent / "uploads" / "addons"
+UPLOAD_ADDONS_DIR = UPLOADS_BASE_DIR / "addons"
 UPLOAD_ADDONS_DIR.mkdir(parents=True, exist_ok=True)
 ADMIN_LOGO_PATH = Path(__file__).resolve().parent.parent / "mobile_app" / "assets" / "images" / "app_logo_icon.png"
 CUSTOMER_ASSETS_DIR = Path(__file__).resolve().parent.parent / "mobile_app" / "assets" / "images"
@@ -47,7 +53,7 @@ def _save_uploaded_image(data_url: str | None, target_dir: Path, prefix: str, ur
 
 from backend.admin_web import render_admin_page
 from backend.customer_web import render_customer_web
-from backend.database import db_session, init_db
+from backend.database import DB_PATH, db_session, init_db
 from backend.logic import (
     BASE_PLAN_PRICING,
     NON_VEG_CATEGORIES,
@@ -453,7 +459,12 @@ def serialize_subscription(conn, sub_row) -> dict[str, Any]:
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "three-monkeys-cloud-kitchen"}
+    return {
+        "status": "ok",
+        "service": "three-monkeys-cloud-kitchen",
+        "db_exists": DB_PATH.exists(),
+        "razorpay_mode": get_razorpay_mode(),
+    }
 
 
 @app.post("/api/auth/request-otp")

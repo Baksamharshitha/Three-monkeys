@@ -20,7 +20,14 @@ class NotRegisteredException implements Exception {
 }
 
 class KitchenStore extends ChangeNotifier {
-  String serverUrl = 'http://127.0.0.1:8000';
+  static const String _envApiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: '',
+  );
+
+  String serverUrl = _envApiBaseUrl.isNotEmpty
+      ? _envApiBaseUrl
+      : 'http://127.0.0.1:8000';
   bool backendConnected = false;
 
   String? authToken;
@@ -93,7 +100,12 @@ class KitchenStore extends ChangeNotifier {
 
   Future<void> initialize({bool startTimers = true}) async {
     final prefs = await SharedPreferences.getInstance();
-    serverUrl = prefs.getString('tm_server_url') ?? 'http://127.0.0.1:8000';
+    final defaultServerUrl = _envApiBaseUrl.isNotEmpty
+        ? _envApiBaseUrl
+        : 'http://127.0.0.1:8000';
+    serverUrl = _envApiBaseUrl.isNotEmpty
+        ? _envApiBaseUrl
+        : (prefs.getString('tm_server_url') ?? defaultServerUrl);
     authToken = prefs.getString('tm_auth_token');
     selectedCategory = prefs.getString('tm_sel_cat') ?? 'veg';
     selectedNonVegType = prefs.getString('tm_sel_nv') ?? 'chicken';
@@ -156,6 +168,7 @@ class KitchenStore extends ChangeNotifier {
   }
 
   static const List<String> _fallbackBackendUrls = [
+    if (_envApiBaseUrl != '') _envApiBaseUrl,
     'http://10.98.89.130:8000',
     'http://127.0.0.1:8000',
   ];
@@ -170,7 +183,7 @@ class KitchenStore extends ChangeNotifier {
       try {
         final res = await http
             .get(Uri.parse('$candidate/api/health'))
-            .timeout(const Duration(milliseconds: 1500));
+            .timeout(const Duration(milliseconds: 3500));
         if (res.statusCode == 200) {
           serverUrl = candidate;
           backendConnected = true;
