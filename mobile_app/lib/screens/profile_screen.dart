@@ -4,8 +4,9 @@ import 'package:intl/intl.dart';
 import '../models/kitchen_models.dart';
 import '../services/kitchen_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/curved_blue_header.dart';
 
-class ProfileScreen extends StatelessWidget {
+class ProfileScreen extends StatefulWidget {
   final KitchenStore store;
   final VoidCallback? onGoToPlans;
 
@@ -14,6 +15,298 @@ class ProfileScreen extends StatelessWidget {
     required this.store,
     this.onGoToPlans,
   });
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  bool _holdBusy = false;
+
+  KitchenStore get store => widget.store;
+
+  Future<void> _toggleHoldForDay(CalendarDay day) async {
+    setState(() => _holdBusy = true);
+    try {
+      final msg = await store.toggleHoldDay(day);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg), backgroundColor: AppColors.royalBlue),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: AppColors.nonVegRed,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _holdBusy = false);
+    }
+  }
+
+  Future<void> _pickAndHoldDate(SubscriptionRecord sub) async {
+    final now = DateTime.now();
+    final todayOnly = DateTime(now.year, now.month, now.day);
+    final isTodayCutoffPassed = now.hour >= 8;
+    final todayIso = DateFormat('yyyy-MM-dd').format(todayOnly);
+
+    final eligibleDays = sub.calendarDays.where((d) {
+      final parsed = DateTime.tryParse(d.date);
+      if (parsed == null) return false;
+      final dOnly = DateTime(parsed.year, parsed.month, parsed.day);
+      return !dOnly.isBefore(todayOnly);
+    }).toList();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => AnimatedBuilder(
+        animation: store,
+        builder: (ctx, _) {
+          final liveSub = store.activeSubscription ?? sub;
+          final liveDays = liveSub.calendarDays.where((d) {
+            final parsed = DateTime.tryParse(d.date);
+            if (parsed == null) return false;
+            final dOnly = DateTime(parsed.year, parsed.month, parsed.day);
+            return !dOnly.isBefore(todayOnly);
+          }).toList();
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.62,
+            minChildSize: 0.42,
+            maxChildSize: 0.85,
+            builder: (_, scrollCtrl) => Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: AppColors.border,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Hold Meal Schedule',
+                          style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.navyDeep,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: liveSub.planType == 'daily'
+                            ? null
+                            : () async {
+                                final minDate = isTodayCutoffPassed
+                                    ? todayOnly.add(const Duration(days: 1))
+                                    : todayOnly;
+                                final endDate =
+                                    DateTime.tryParse(liveSub.effectiveEndDate) ??
+                                        todayOnly.add(const Duration(days: 30));
+                                final safeMax = endDate.isBefore(minDate) ? minDate : endDate;
+                                final picked = await showDatePicker(
+                                  context: ctx,
+                                  initialDate: minDate,
+                                  firstDate: minDate,
+                                  lastDate: safeMax,
+                                );
+                                if (picked == null) return;
+                                final iso = DateFormat('yyyy-MM-dd').format(picked);
+                                final match = liveDays.where((e) => e.date == iso).firstOrNull ??
+                                    CalendarDay(
+                                      date: iso,
+                                      weekday: DateFormat('EEE').format(picked),
+                                      dayNum: picked.day,
+                                      state: 'scheduled',
+                                      isHeld: liveSub.heldDates.contains(iso),
+                                      isCarriedForward: false,
+                                      canToggleHold: true,
+                                    );
+                                await _toggleHoldForDay(match);
+                              },
+                        icon: const Icon(Icons.calendar_month_outlined, size: 18),
+                        label: const Text('Calendar'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    isTodayCutoffPassed
+                        ? 'Today\'s hold closed at 8:00 AM. You can hold any upcoming date before 8:00 AM on that day.'
+                        : 'Before 8:00 AM: tap Today or any date to hold your lunch box and carry it forward (+1 day).',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Expanded(
+                    child: liveDays.isEmpty
+                        ? Center(
+                            child: Text(
+                              eligibleDays.isEmpty
+                                  ? 'No upcoming scheduled dates available in this plan.'
+                                  : 'Tap Calendar above to choose a date.',
+                              style: const TextStyle(color: AppColors.textSecondary),
+                            ),
+                          )
+                        : ListView.separated(
+                            controller: scrollCtrl,
+                            itemCount: liveDays.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 8),
+                            itemBuilder: (_, i) {
+                              final day = liveDays[i];
+                              final isToday = day.date == todayIso;
+                              final lockedToday = isToday && isTodayCutoffPassed;
+                              final canTap =
+                                  !_holdBusy && liveSub.planType != 'daily' && !lockedToday;
+
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 11,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: day.isHeld
+                                      ? AppColors.skyLight
+                                      : AppColors.creamBg,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: day.isHeld
+                                        ? AppColors.royalBlue
+                                        : AppColors.border,
+                                    width: day.isHeld ? 1.5 : 1,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 42,
+                                      height: 42,
+                                      decoration: BoxDecoration(
+                                        color: day.isHeld
+                                            ? AppColors.royalBlue
+                                            : AppColors.white,
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Text(
+                                            day.weekday,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w500,
+                                              color: day.isHeld
+                                                  ? Colors.white.withValues(alpha: 0.85)
+                                                  : AppColors.textSecondary,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${day.dayNum}',
+                                            style: TextStyle(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w600,
+                                              color: day.isHeld
+                                                  ? Colors.white
+                                                  : AppColors.navyDeep,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            isToday ? 'Today (${day.date})' : day.date,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 13.5,
+                                              color: AppColors.navyDeep,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            day.isHeld
+                                                ? 'Held \u2022 Carried forward (+1 day)'
+                                                : (lockedToday
+                                                    ? 'Cutoff passed (8:00 AM)'
+                                                    : 'Scheduled \u2022 Hold before 8:00 AM'),
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: lockedToday
+                                                  ? AppColors.nonVegRed
+                                                  : (day.isHeld
+                                                      ? AppColors.royalBlue
+                                                      : AppColors.textSecondary),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: day.isHeld
+                                            ? AppColors.white
+                                            : AppColors.royalBlue,
+                                        foregroundColor: day.isHeld
+                                            ? AppColors.royalBlue
+                                            : Colors.white,
+                                        side: day.isHeld
+                                            ? const BorderSide(color: AppColors.royalBlue)
+                                            : null,
+                                        minimumSize: const Size(82, 34),
+                                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                      ),
+                                      onPressed: canTap ? () => _toggleHoldForDay(day) : null,
+                                      child: Text(
+                                        day.isHeld ? 'Resume' : 'Hold',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 
   Future<void> _showEditAddressSheet(BuildContext context) async {
     final u = store.user;
@@ -53,8 +346,14 @@ class ProfileScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              const Text('Edit Delivery Address',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+              const Text(
+                'Edit Delivery Address',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.navyDeep,
+                ),
+              ),
               const SizedBox(height: 14),
               TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name')),
               const SizedBox(height: 10),
@@ -88,7 +387,7 @@ class ProfileScreen extends StatelessWidget {
                 height: 50,
                 child: FilledButton(
                   style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.emerald,
+                    backgroundColor: AppColors.royalBlue,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                   ),
                   onPressed: () async {
@@ -101,7 +400,7 @@ class ProfileScreen extends StatelessWidget {
                     );
                     if (ctx.mounted) Navigator.pop(ctx, true);
                   },
-                  child: const Text('Save Changes', style: TextStyle(fontWeight: FontWeight.w800)),
+                  child: const Text('Save Changes', style: TextStyle(fontWeight: FontWeight.w600)),
                 ),
               ),
             ],
@@ -114,37 +413,9 @@ class ProfileScreen extends StatelessWidget {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Delivery address updated!'),
-          backgroundColor: AppColors.emerald,
+          backgroundColor: AppColors.royalBlue,
         ),
       );
-    }
-  }
-
-  Future<void> _holdMealFromProfile(
-      BuildContext context, SubscriptionRecord sub, String dateStr) async {
-    final matching = sub.calendarDays.where((d) => d.date == dateStr).toList();
-    if (matching.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('That date is outside your active plan window.')),
-      );
-      return;
-    }
-    try {
-      final msg = await store.toggleHoldDay(matching.first);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(msg), backgroundColor: AppColors.emerald),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(e.toString().replaceFirst('Exception: ', '')),
-            backgroundColor: AppColors.coral,
-          ),
-        );
-      }
     }
   }
 
@@ -159,7 +430,7 @@ class ProfileScreen extends StatelessWidget {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.coral),
+            style: FilledButton.styleFrom(backgroundColor: AppColors.nonVegRed),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Delete Account'),
           ),
@@ -172,7 +443,7 @@ class ProfileScreen extends StatelessWidget {
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(e.toString()), backgroundColor: AppColors.coral),
+            SnackBar(content: Text(e.toString()), backgroundColor: AppColors.nonVegRed),
           );
         }
       }
@@ -201,7 +472,14 @@ class ProfileScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
-            Text(title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: AppColors.navyDeep,
+              ),
+            ),
             const SizedBox(height: 12),
             ...lines.map(
               (line) => Padding(
@@ -222,447 +500,737 @@ class ProfileScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final user = store.user;
     final sub = store.activeSubscription;
-    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final tomorrowStr = DateFormat('yyyy-MM-dd').format(DateTime.now().add(const Duration(days: 1)));
-
     final mealsTaken = sub?.deliveredCount ?? 0;
     final mealsHeld = sub?.heldCount ?? 0;
-    final mealsRemaining = sub?.remainingMeals ?? 0;
+    final planCount = store.subscriptionHistory.isNotEmpty
+        ? store.subscriptionHistory.length
+        : (sub != null ? 1 : 0);
 
-    return ListView(
-      padding: EdgeInsets.zero,
-      children: [
-        // 1. Emerald Curved Profile Header with Circular Avatar (matches Pinterest pin!)
-        Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.bottomCenter,
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(22, 24, 22, 62),
-              decoration: const BoxDecoration(
-                color: AppColors.emerald,
-                borderRadius: BorderRadius.vertical(bottom: Radius.circular(34)),
-              ),
-              child: Column(
-                children: [
-                  const Text(
-                    'My Profile',
-                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    AppTheme.brandTagline,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.85),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Positioned(
-              bottom: -38,
-              child: Container(
-                width: 82,
-                height: 82,
-                decoration: BoxDecoration(
-                  color: AppColors.white,
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.12),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Container(
-                    decoration: const BoxDecoration(
-                      color: AppColors.warmCream,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Center(
-                      child: Text(
-                        (user?.name.isNotEmpty == true ? user!.name[0].toUpperCase() : 'M'),
-                        style: const TextStyle(
-                          fontSize: 30,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.emerald,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+    final now = DateTime.now();
+    final todayIso = DateFormat('yyyy-MM-dd').format(now);
+    final isTodayCutoffPassed = now.hour >= 8;
+    final todayDay = sub?.calendarDays.where((d) => d.date == todayIso).firstOrNull ??
+        CalendarDay(
+          date: todayIso,
+          weekday: DateFormat('EEE').format(now),
+          dayNum: now.day,
+          state: sub?.todayIsHeld == true ? 'held' : 'today',
+          isHeld: sub?.todayIsHeld == true,
+          isCarriedForward: false,
+          canToggleHold: sub != null && sub.planType != 'daily' && !isTodayCutoffPassed,
+        );
 
-        const SizedBox(height: 48),
-
-        // User Name, Phone & Address Summary
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Column(
+    return Container(
+      color: AppColors.creamBg,
+      child: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          // Redesigned Curved Royal Blue Profile Banner + Overlapping Stat Capsule
+          Stack(
+            clipBehavior: Clip.none,
             children: [
-              Text(
-                user?.name ?? 'Subscriber',
-                style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.verified_rounded, size: 15, color: AppColors.emerald),
-                  const SizedBox(width: 5),
-                  Text(
-                    user?.phone ?? '',
-                    style: const TextStyle(fontSize: 13, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Delivery Address Pill Card
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                decoration: BoxDecoration(
-                  color: AppColors.warmCream,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: const BoxDecoration(
-                        color: AppColors.white,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.location_on_rounded, color: AppColors.emerald, size: 20),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              Padding(
+                padding: const EdgeInsets.only(bottom: 40),
+                child: CurvedBlueHeader(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 74),
+                  curveDepthFactor: 0.80,
+                  child: Row(
+                    children: [
+                      Stack(
+                        clipBehavior: Clip.none,
                         children: [
-                          const Text('Delivery Address',
-                              style: TextStyle(fontSize: 11, color: AppColors.textSecondary, fontWeight: FontWeight.w700)),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${user?.address ?? ''}${user?.pincode.isNotEmpty == true ? ' • ${user!.pincode}' : ''}',
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => _showEditAddressSheet(context),
-                      icon: const Icon(Icons.edit_outlined, color: AppColors.emerald, size: 20),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 16),
-
-              // 2. Meals Taken & Hold Meals Card (Clear Pattern)
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppColors.white,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: AppColors.border),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.03),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Meals & Holds',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                        ),
-                        if (sub != null)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            width: 72,
+                            height: 72,
+                            padding: const EdgeInsets.all(2.5),
                             decoration: BoxDecoration(
-                              color: AppColors.emeraldLight,
-                              borderRadius: BorderRadius.circular(999),
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.25),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ],
                             ),
-                            child: Text(
-                              sub.planType.toUpperCase(),
-                              style: const TextStyle(
-                                color: AppColors.emerald,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
+                            child: Container(
+                              decoration: const BoxDecoration(
+                                color: AppColors.skyLight,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Center(
+                                child: Text(
+                                  (user?.name.isNotEmpty == true ? user!.name[0].toUpperCase() : 'M'),
+                                  style: const TextStyle(
+                                    fontSize: 30,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.navyDeep,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        _mealStatBox('Meals Taken', '$mealsTaken', AppColors.emerald, AppColors.emeraldLight),
-                        const SizedBox(width: 8),
-                        _mealStatBox('Held Meals', '$mealsHeld', AppColors.coral, AppColors.coralLight),
-                        const SizedBox(width: 8),
-                        _mealStatBox('Remaining', '$mealsRemaining', AppColors.textPrimary, AppColors.warmCream),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    if (sub == null)
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: AppColors.emerald,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: GestureDetector(
+                              onTap: () => _showEditAddressSheet(context),
+                              child: Container(
+                                width: 26,
+                                height: 26,
+                                decoration: BoxDecoration(
+                                  color: AppColors.white,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: 0.2),
+                                      blurRadius: 6,
+                                    ),
+                                  ],
+                                ),
+                                child: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 14,
+                                  color: AppColors.navyDeep,
+                                ),
+                              ),
+                            ),
                           ),
-                          onPressed: onGoToPlans,
-                          child: const Text('Start a Meal Plan', style: TextStyle(fontWeight: FontWeight.w800)),
+                        ],
+                      ),
+                      const SizedBox(width: 15),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              user?.name ?? 'Guest User',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              user?.phone ?? '',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.80),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w400,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: AppColors.amber.withValues(alpha: 0.22),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: AppColors.amber.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.workspace_premium_rounded,
+                                    size: 13,
+                                    color: AppColors.amber,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    sub != null
+                                        ? '${sub.planType.toUpperCase()} Member'
+                                        : 'Premium Member',
+                                    style: const TextStyle(
+                                      color: Color(0xFFFDE68A),
+                                      fontWeight: FontWeight.w500,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                      )
-                    else if (sub.planType == 'daily')
-                      const Text(
-                        'Daily Trial active. Switch to Weekly or Monthly to pause meals & carry forward.',
-                        style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      )
-                    else ...[
-                      const Text(
-                        'Hold / Pause Meal (Auto-carries forward):',
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // Floating White Stat Capsule Bar overlapping Curved Blue Boundary
+              Positioned(
+                left: 18,
+                right: 18,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.border),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.navyDeep.withValues(alpha: 0.10),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      _statColumn(Icons.restaurant_rounded, '$mealsTaken', 'Meals Taken'),
+                      Container(width: 1, height: 38, color: AppColors.border),
+                      _statColumn(Icons.calendar_month_rounded, '$planCount', 'Plans'),
+                      Container(width: 1, height: 38, color: AppColors.border),
+                      _statColumn(Icons.pause_circle_outline_rounded, '$mealsHeld', 'Held Meals'),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Active Plan & Menu Card (shown directly above Hold Meal)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: AppColors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(
+                      color: sub != null ? AppColors.royalBlue.withValues(alpha: 0.45) : AppColors.border,
+                      width: sub != null ? 1.4 : 1,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.navyDeep.withValues(alpha: 0.05),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: sub == null
+                      ? Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: const [
+                                  Text(
+                                    'No Active Plan',
+                                    style: TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.navyDeep,
+                                    ),
+                                  ),
+                                  SizedBox(height: 3),
+                                  Text(
+                                    'Subscribe to Daily, Weekly, or Monthly meals for 1:00 PM lunch delivery.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.royalBlue,
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                              ),
+                              onPressed: widget.onGoToPlans,
+                              child: const Text('Plans', style: TextStyle(fontSize: 12.5)),
+                            ),
+                          ],
+                        )
+                      : Builder(
+                          builder: (_) {
+                            final fallbackMenu = store.menuFor(
+                              sub.category,
+                              sub.nonVegType == 'none' ? 'chicken' : sub.nonVegType,
+                            );
+                            final menuTitle = (sub.menuTitle?.isNotEmpty == true)
+                                ? sub.menuTitle!
+                                : (fallbackMenu?.title ?? categoryLabel(sub.category));
+                            final menuItems = sub.menuItems.isNotEmpty
+                                ? sub.menuItems
+                                : (fallbackMenu?.items ?? const <String>[]);
+                            final catTxt = categoryLabel(sub.category) +
+                                (sub.nonVegType != 'none' ? ' • ${sub.nonVegType.toUpperCase()}' : '');
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [AppColors.navyDeep, AppColors.royalBlue],
+                                    ),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.amber,
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              'ACTIVE • ${sub.planType.toUpperCase()}',
+                                              style: const TextStyle(
+                                                color: AppColors.navyDeep,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          const Spacer(),
+                                          Text(
+                                            '${sub.remainingMeals} meals left',
+                                            style: const TextStyle(
+                                              color: Color(0xFFFDE68A),
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        '$catTxt — $menuTitle',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 15.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withValues(alpha: 0.12),
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                'From: ${sub.startDate}',
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: Text(
+                                                'To: ${sub.effectiveEndDate}',
+                                                textAlign: TextAlign.right,
+                                                style: const TextStyle(
+                                                  color: Color(0xFFFDE68A),
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (menuItems.isNotEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  const Text(
+                                    'Menu Includes:',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.navyDeep,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: menuItems
+                                        .map(
+                                          (item) => Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.skyLight,
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              item,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w500,
+                                                color: AppColors.royalBlue,
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
+                                ],
+                              ],
+                            );
+                          },
+                        ),
+                ),
+
+                // Hold Meal Card (Hold today or selected date before 8:00 AM)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.border),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.navyDeep.withValues(alpha: 0.04),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: AppColors.skyLight,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(
+                              Icons.pause_circle_outline_rounded,
+                              color: AppColors.royalBlue,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 11),
+                          const Expanded(
+                            child: Text(
+                              'Hold Meal',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.navyDeep,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppColors.skyLight,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              'Before 8:00 AM',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.royalBlue,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
+                      Text(
+                        sub == null
+                            ? 'Activate a Weekly or Monthly plan above to hold Today or any upcoming date before 8:00 AM.'
+                            : (sub.planType == 'daily'
+                                ? 'Your active plan is Daily Trial (1 day). Switch to Weekly or Monthly to hold meals (+1 day carry-forward).'
+                                : (todayDay.isHeld
+                                    ? 'Today\'s meal is on Hold and carried forward. Plan ends ${sub.effectiveEndDate}.'
+                                    : (isTodayCutoffPassed
+                                        ? 'Today\'s hold closed at 8:00 AM. You can hold upcoming dates before 8:00 AM.'
+                                        : 'Hold today\'s lunch or pick a future date before 8:00 AM to carry forward.'))),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w400,
+                          color: AppColors.textSecondary,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       Row(
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: sub.todayIsHeld ? AppColors.emerald : AppColors.coral,
-                                side: BorderSide(
-                                  color: sub.todayIsHeld ? AppColors.emerald : AppColors.coral,
+                                foregroundColor: AppColors.royalBlue,
+                                side: const BorderSide(color: AppColors.royalBlue),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(999),
                                 ),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                               ),
-                              onPressed: () => _holdMealFromProfile(context, sub, todayStr),
+                              onPressed: (_holdBusy ||
+                                      sub == null ||
+                                      sub.planType == 'daily' ||
+                                      isTodayCutoffPassed)
+                                  ? null
+                                  : () => _toggleHoldForDay(todayDay),
                               icon: Icon(
-                                sub.todayIsHeld ? Icons.play_circle_outline : Icons.pause_circle_outline,
-                                size: 17,
+                                todayDay.isHeld
+                                    ? Icons.play_arrow_rounded
+                                    : Icons.pause_rounded,
+                                size: 16,
                               ),
                               label: Text(
-                                sub.todayIsHeld ? 'Resume Today' : 'Hold Today',
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                (sub == null || sub.planType == 'daily')
+                                    ? 'Hold Today'
+                                    : (isTodayCutoffPassed
+                                        ? 'Today (>8 AM)'
+                                        : (todayDay.isHeld ? 'Resume Today' : 'Hold Today')),
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           Expanded(
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.emerald,
-                                side: const BorderSide(color: AppColors.emerald),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.royalBlue,
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
                               ),
-                              onPressed: () => _holdMealFromProfile(context, sub, tomorrowStr),
-                              icon: const Icon(Icons.event_busy_outlined, size: 17),
-                              label: Text(
-                                sub.heldDates.contains(tomorrowStr) ? 'Resume Tmrw' : 'Hold Tomorrow',
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                              onPressed: (_holdBusy || sub == null || sub.planType == 'daily')
+                                  ? null
+                                  : () => _pickAndHoldDate(sub),
+                              icon: const Icon(Icons.date_range_rounded, size: 16),
+                              label: const Text(
+                                'Select Date',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                               ),
                             ),
                           ),
                         ],
                       ),
-                      if (sub.heldDates.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          'Paused: ${sub.heldDates.join(', ')} • Extended to ${sub.effectiveEndDate}',
-                          style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                      if (sub == null || sub.planType == 'daily') ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 40,
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.royalBlue,
+                              side: const BorderSide(color: AppColors.border),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: widget.onGoToPlans,
+                            child: Text(
+                              sub == null
+                                  ? 'Explore Weekly & Monthly Plans'
+                                  : 'Upgrade to Weekly / Monthly to Hold',
+                              style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12.5),
+                            ),
+                          ),
                         ),
                       ],
                     ],
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 20),
-
-              // 3. Clean Grouped Settings Pattern (NO Admin!)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Support & Legal',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textSecondary,
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
 
-              Container(
-                decoration: BoxDecoration(
-                  color: AppColors.white,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Column(
-                  children: [
-                    _PatternRow(
-                      icon: Icons.privacy_tip_outlined,
-                      title: 'Privacy Policy',
-                      subtitle: 'How we protect your phone & address',
-                      onTap: () => _showInfoSheet(context, 'Privacy Policy', [
-                        '1. Data Used: Three Monkeys collects only your Name, verified Phone Number, and Delivery Address to prepare and deliver your daily meals.',
-                        '2. Security: Phone verification uses OTP and payments never store raw card credentials.',
-                        '3. Control: You can edit your address or permanently delete your account anytime from this Profile tab.',
-                      ]),
-                    ),
-                    const Divider(height: 1, indent: 60),
-                    _PatternRow(
-                      icon: Icons.help_outline_rounded,
-                      title: 'Help & Support',
-                      subtitle: 'FAQs on holds, 11 AM add-on cutoff & delivery',
-                      onTap: () => _showInfoSheet(context, 'Help & Kitchen Support', [
-                        '• Meal Holds: Weekly & Monthly subscribers can hold any upcoming day. Held meals automatically extend your subscription end date.',
-                        '• Add-Ons Cutoff: Extra protein & sides are exclusively for active subscribers and must be booked & paid before 11:00 AM.',
-                        '• Daily Menu Time: Scheduled morning menus go live at 8:00 AM.',
-                        '• Kitchen Support: +91 80 4123 9900 (7:00 AM – 10:00 PM)',
-                      ]),
-                    ),
-                    const Divider(height: 1, indent: 60),
-                    _PatternRow(
-                      icon: Icons.info_outline_rounded,
-                      title: 'About Three Monkeys',
-                      subtitle: AppTheme.brandTagline,
-                      onTap: () => _showInfoSheet(context, 'About Three Monkeys', [
-                        '“${AppTheme.brandTagline}”',
-                        'Three Monkeys crafts homestyle Pure Veg, Non-Veg (Chicken, Fresh Fish, Eggs), and macro-weighed Gym Veg & Gym Non-Veg meals prepared fresh daily.',
-                        'Version 1.0.0 • Package: com.threemonkeys.three_monkeys',
-                      ]),
-                    ),
-                  ],
-                ),
-              ),
+                const SizedBox(height: 16),
 
-              const SizedBox(height: 16),
-
-              Container(
-                decoration: BoxDecoration(
-                  color: AppColors.white,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: AppColors.border),
+                // Grouped Clean Profile Card
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    children: [
+                      _styledMenuRow(
+                        icon: Icons.calendar_today_outlined,
+                        title: 'My Plans',
+                        onTap: widget.onGoToPlans,
+                      ),
+                      const Divider(height: 1, color: AppColors.border),
+                      _styledMenuRow(
+                        icon: Icons.location_on_outlined,
+                        title: 'Address Book',
+                        onTap: () => _showEditAddressSheet(context),
+                      ),
+                      const Divider(height: 1, color: AppColors.border),
+                      _styledMenuRow(
+                        icon: Icons.privacy_tip_outlined,
+                        title: 'Privacy Policy',
+                        onTap: () => _showInfoSheet(context, 'Privacy Policy', [
+                          'Your name, mobile number, and delivery address are used strictly for fresh 1:00 PM tiffin delivery and OTP verification.',
+                          'Payment references are stored securely on our kitchen server without retaining raw card credentials.',
+                          'You may permanently delete your account and associated personal details anytime from this screen.',
+                        ]),
+                      ),
+                      const Divider(height: 1, color: AppColors.border),
+                      _styledMenuRow(
+                        icon: Icons.support_agent_outlined,
+                        title: 'Help & Support',
+                        onTap: () => _showInfoSheet(context, 'Help & Support', [
+                          'Daily Lunch Window: Freshly cooked meals are delivered hot by 1:00 PM.',
+                          'Hold Meal Rule: Hold today or an upcoming meal before 8:00 AM of that day.',
+                          'Add-Ons Window: Extra sides & protein add-ons can be ordered daily between 8:00 AM and 11:00 AM.',
+                          'Subscription Support: Reach our kitchen desk at support@threemonkeys.kitchen.',
+                        ]),
+                      ),
+                      const Divider(height: 1, color: AppColors.border),
+                      _styledMenuRow(
+                        icon: Icons.info_outline_rounded,
+                        title: 'About Three Monkeys',
+                        onTap: () => _showInfoSheet(context, 'About Three Monkeys', [
+                          'Three Monkeys \u2014 ${AppTheme.brandTagline}.',
+                          'Freshly prepared Pure Veg, Non-Veg (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals cooked each morning with zero preservatives.',
+                        ]),
+                      ),
+                    ],
+                  ),
                 ),
-                child: Column(
-                  children: [
-                    _PatternRow(
-                      icon: Icons.logout_rounded,
-                      title: 'Sign Out',
-                      subtitle: 'Switch phone number or log out',
-                      onTap: store.logout,
-                    ),
-                    const Divider(height: 1, indent: 60),
-                    _PatternRow(
-                      icon: Icons.delete_forever_outlined,
-                      title: 'Delete Account',
-                      subtitle: 'Permanently delete your profile & history',
-                      isDanger: true,
-                      onTap: () => _confirmDeleteAccount(context),
-                    ),
-                  ],
-                ),
-              ),
 
-              const SizedBox(height: 28),
-            ],
+                const SizedBox(height: 14),
+
+                // Account Session Actions Card
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    children: [
+                      _styledMenuRow(
+                        icon: Icons.logout_rounded,
+                        title: 'Logout',
+                        onTap: store.logout,
+                      ),
+                      const Divider(height: 1, color: AppColors.border),
+                      _styledMenuRow(
+                        icon: Icons.delete_outline_rounded,
+                        title: 'Delete Account',
+                        iconColor: AppColors.nonVegRed,
+                        titleColor: AppColors.nonVegRed,
+                        badgeBg: AppColors.nonVegRedBg,
+                        onTap: () => _confirmDeleteAccount(context),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _mealStatBox(String label, String val, Color color, Color bg) {
+  Widget _statColumn(IconData icon, String value, String label) {
     return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
+      child: Column(
+        children: [
+          Icon(icon, size: 19, color: AppColors.royalBlue),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 17,
+              color: AppColors.navyDeep,
+            ),
+          ),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppColors.textSecondary,
+              fontWeight: FontWeight.w400,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _styledMenuRow({
+    required IconData icon,
+    required String title,
+    required VoidCallback? onTap,
+    Color iconColor = AppColors.royalBlue,
+    Color titleColor = AppColors.navyDeep,
+    Color badgeBg = AppColors.skyLight,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 12),
+        child: Row(
           children: [
-            Text(val, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: color)),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: badgeBg,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, size: 18, color: iconColor),
+            ),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontWeight: FontWeight.w500,
+                  fontSize: 14.5,
+                  color: titleColor,
+                ),
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: AppColors.textSecondary.withValues(alpha: 0.65),
+              size: 20,
             ),
           ],
         ),
       ),
-    );
-  }
-}
-
-class _PatternRow extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  final bool isDanger;
-
-  const _PatternRow({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-    this.isDanger = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = isDanger ? AppColors.coral : AppColors.emerald;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-      leading: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: isDanger ? AppColors.coralLight : AppColors.warmCream,
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, color: accent, size: 20),
-      ),
-      title: Text(
-        title,
-        style: TextStyle(
-          fontWeight: FontWeight.w800,
-          fontSize: 14,
-          color: isDanger ? AppColors.coral : AppColors.textPrimary,
-        ),
-      ),
-      subtitle: Text(
-        subtitle,
-        style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
-      ),
-      trailing: Icon(Icons.chevron_right_rounded, color: isDanger ? AppColors.coral : AppColors.textSecondary),
-      onTap: onTap,
     );
   }
 }
