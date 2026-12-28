@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/kitchen_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/food_serving_animations.dart';
+import 'open_map_picker_screen.dart';
 
 class AuthScreen extends StatefulWidget {
   final KitchenStore store;
@@ -274,6 +275,11 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
   int _resendSec = 0;
   Timer? _timer;
   String? _errorText;
+  double? _selectedLat;
+  double? _selectedLng;
+  double? _selectedDistKm;
+  String _selectedLandmark = '';
+  String _selectedPincode = '';
 
   @override
   void initState() {
@@ -337,8 +343,38 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
     }
   }
 
+  Future<void> _pickOnOpenMap() async {
+    final result = await Navigator.of(context).push<MapLocationResult>(
+      MaterialPageRoute(
+        builder: (_) => OpenMapPickerScreen(
+          store: widget.store,
+          initialLat: _selectedLat,
+          initialLng: _selectedLng,
+          initialAddress: _addressCtrl.text.trim(),
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _addressCtrl.text = result.address;
+      _selectedLandmark = result.landmark;
+      _selectedPincode = result.pincode;
+      _selectedLat = result.latitude;
+      _selectedLng = result.longitude;
+      _selectedDistKm = result.distanceKm;
+      _errorText = null;
+    });
+  }
+
   Future<void> _submitAuth() async {
     if (_isRegisterMode && !_formKey.currentState!.validate()) return;
+    if (_isRegisterMode && _selectedLat != null && _selectedLng != null) {
+      final dist = KitchenStore.distanceKmFromKitchen(_selectedLat!, _selectedLng!);
+      if (dist > KitchenStore.deliveryRadiusKm) {
+        setState(() => _errorText = KitchenStore.comingSoonMessage(dist));
+        return;
+      }
+    }
     final phone = _phoneCtrl.text.trim();
     if (phone.length < 10) {
       setState(() => _errorText = 'Please enter your 10-digit mobile number.');
@@ -357,6 +393,10 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
         name: _nameCtrl.text.trim(),
         phone: phone,
         address: _addressCtrl.text.trim(),
+        landmark: _selectedLandmark,
+        pincode: _selectedPincode,
+        latitude: _selectedLat,
+        longitude: _selectedLng,
         otp: _otpCtrl.text.trim(),
         mode: _isRegisterMode ? 'register' : 'login',
       );
@@ -487,11 +527,29 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
                         (v == null || v.trim().length < 2) ? 'Enter your full name' : null,
                   ),
                   const SizedBox(height: 11),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.royalBlue,
+                      backgroundColor: AppColors.skyLight,
+                      side: const BorderSide(color: AppColors.royalBlue, width: 1.1),
+                      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: _pickOnOpenMap,
+                    icon: const Icon(Icons.map_outlined, size: 18),
+                    label: Text(
+                      _selectedDistKm == null
+                          ? 'Pick Address on OpenStreetMap (6 km Madhapur)'
+                          : 'Pinned ${_selectedDistKm!.toStringAsFixed(2)} km from Madhapur (Tap to Change)',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 9),
                   TextFormField(
                     controller: _addressCtrl,
                     maxLines: 2,
                     style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500, color: AppColors.navyDeep),
-                    decoration: _luxuryInput('Delivery Address', Icons.location_on_outlined),
+                    decoration: _luxuryInput('Delivery Address (Madhapur 6 km zone)', Icons.location_on_outlined),
                     validator: (v) =>
                         (v == null || v.trim().length < 2) ? 'Enter delivery address' : null,
                   ),

@@ -5,6 +5,9 @@ class UserProfile {
   final String address;
   final String landmark;
   final String pincode;
+  final double? latitude;
+  final double? longitude;
+  final double? distanceKm;
   final String preferredCategory;
   final String preferredNonVeg;
   final String dietaryNotes;
@@ -16,6 +19,9 @@ class UserProfile {
     required this.address,
     this.landmark = '',
     this.pincode = '',
+    this.latitude,
+    this.longitude,
+    this.distanceKm,
     this.preferredCategory = 'veg',
     this.preferredNonVeg = 'chicken',
     this.dietaryNotes = '',
@@ -28,6 +34,9 @@ class UserProfile {
         address: json['address']?.toString() ?? '',
         landmark: json['landmark']?.toString() ?? '',
         pincode: json['pincode']?.toString() ?? '',
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
+        distanceKm: (json['distance_km'] as num?)?.toDouble(),
         preferredCategory: json['preferred_category']?.toString() ?? 'veg',
         preferredNonVeg: json['preferred_non_veg']?.toString() ?? 'chicken',
         dietaryNotes: json['dietary_notes']?.toString() ?? '',
@@ -40,6 +49,9 @@ class UserProfile {
         'address': address,
         'landmark': landmark,
         'pincode': pincode,
+        'latitude': latitude,
+        'longitude': longitude,
+        'distance_km': distanceKm,
         'preferred_category': preferredCategory,
         'preferred_non_veg': preferredNonVeg,
         'dietary_notes': dietaryNotes,

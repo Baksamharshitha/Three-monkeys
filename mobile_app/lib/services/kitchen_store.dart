@@ -20,6 +20,63 @@ class NotRegisteredException implements Exception {
 }
 
 class KitchenStore extends ChangeNotifier {
+  static const String kitchenAddress =
+      'C9XQ+M89, Jai Hind Gandhi Rd, VIP Hills, Jaihind Enclave, Madhapur, Hyderabad, Telangana 500081';
+  static const double kitchenLat = 17.454162;
+  static const double kitchenLng = 78.388359;
+  static const double deliveryRadiusKm = 6.0;
+
+  static double distanceKmFromKitchen(double lat, double lng) {
+    const earthRadiusKm = 6371.0;
+    final dLat = (lat - kitchenLat) * pi / 180.0;
+    final dLon = (lng - kitchenLng) * pi / 180.0;
+    final p1 = kitchenLat * pi / 180.0;
+    final p2 = lat * pi / 180.0;
+    final a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(p1) * cos(p2) * sin(dLon / 2) * sin(dLon / 2);
+    return earthRadiusKm * 2 * atan2(sqrt(a), sqrt(1 - a));
+  }
+
+  static bool isWithinDeliveryZone(double lat, double lng) =>
+      distanceKmFromKitchen(lat, lng) <= deliveryRadiusKm;
+
+  static String comingSoonMessage(double distKm) =>
+      "We're coming soon to your place! Currently we deliver only within 6 km of our Madhapur kitchen (selected location is ${distKm.toStringAsFixed(2)} km away).";
+
+  String liveKitchenAddress = kitchenAddress;
+  double liveKitchenLat = kitchenLat;
+  double liveKitchenLng = kitchenLng;
+  double liveDeliveryRadiusKm = deliveryRadiusKm;
+  bool liveRestrictionEnabled = true;
+
+  double distanceKmForLiveZone(double lat, double lng) {
+    const earthRadiusKm = 6371.0;
+    final dLat = (lat - liveKitchenLat) * pi / 180.0;
+    final dLon = (lng - liveKitchenLng) * pi / 180.0;
+    final p1 = liveKitchenLat * pi / 180.0;
+    final p2 = lat * pi / 180.0;
+    final a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(p1) * cos(p2) * sin(dLon / 2) * sin(dLon / 2);
+    return earthRadiusKm * 2 * atan2(sqrt(a), sqrt(1 - a));
+  }
+
+  bool isWithinLiveDeliveryZone(double lat, double lng) =>
+      !liveRestrictionEnabled || distanceKmForLiveZone(lat, lng) <= liveDeliveryRadiusKm;
+
+  String comingSoonMessageForLiveZone(double distKm) =>
+      "We're coming soon to your place! Currently we deliver only within ${liveDeliveryRadiusKm.toStringAsFixed(liveDeliveryRadiusKm % 1 == 0 ? 0 : 1)} km of our kitchen (selected location is ${distKm.toStringAsFixed(2)} km away).";
+
+  void ensureUserInZoneOrThrow() {
+    final u = user;
+    if (u == null || !liveRestrictionEnabled) return;
+    if (u.latitude != null && u.longitude != null) {
+      final dist = distanceKmForLiveZone(u.latitude!, u.longitude!);
+      if (dist > liveDeliveryRadiusKm) {
+        throw Exception(comingSoonMessageForLiveZone(dist));
+      }
+    }
+  }
+
   static const String _envApiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: '',
@@ -169,8 +226,9 @@ class KitchenStore extends ChangeNotifier {
 
   static const List<String> _fallbackBackendUrls = [
     if (_envApiBaseUrl != '') _envApiBaseUrl,
-    'http://10.98.89.130:8000',
     'http://127.0.0.1:8000',
+    'http://192.168.29.77:8000',
+    'http://10.98.89.130:8000',
   ];
 
   Future<bool> checkBackendHealth() async {
@@ -193,6 +251,7 @@ class KitchenStore extends ChangeNotifier {
     }
     if (backendConnected) {
       _connectWebSocket();
+      await fetchServiceArea();
       await _syncLocalAccountIfNeeded();
     }
     notifyListeners();
@@ -224,6 +283,8 @@ class KitchenStore extends ChangeNotifier {
           'address': user!.address,
           'landmark': user!.landmark,
           'pincode': user!.pincode,
+          'latitude': ?user!.latitude,
+          'longitude': ?user!.longitude,
           'otp': otp,
           'mode': 'register',
           'preferred_category': user!.preferredCategory,
@@ -404,15 +465,205 @@ class KitchenStore extends ChangeNotifier {
     return '482910';
   }
 
+  Future<List<Map<String, dynamic>>> searchOpenMaps(String query) async {
+    final clean = query.trim();
+    if (clean.length < 2) return [];
+    if (backendConnected) {
+      try {
+        final res = await http
+            .get(Uri.parse('$serverUrl/api/maps/search?q=${Uri.encodeQueryComponent(clean)}'))
+            .timeout(const Duration(seconds: 7));
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          return (body['results'] as List<dynamic>? ?? [])
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+        }
+      } catch (_) {}
+    }
+    try {
+      final qFull = clean.toLowerCase().contains('hyderabad') ||
+              clean.toLowerCase().contains('telangana') ||
+              clean.contains('500')
+          ? clean
+          : '$clean, Hyderabad, Telangana';
+
+      // 1. Try Photon (fast OSM autocomplete)
+      final photonUri = Uri.https('photon.komoot.io', '/api/', {
+        'q': qFull,
+        'lat': '$liveKitchenLat',
+        'lon': '$liveKitchenLng',
+        'limit': '8',
+        'lang': 'en',
+      });
+      final pRes = await http
+          .get(photonUri, headers: {'User-Agent': 'ThreeMonkeysMobile/1.0'})
+          .timeout(const Duration(seconds: 6));
+      if (pRes.statusCode == 200) {
+        final feats =
+            (jsonDecode(pRes.body) as Map<String, dynamic>)['features'] as List<dynamic>? ?? [];
+        final out = <Map<String, dynamic>>[];
+        final seen = <String>{};
+        for (final raw in feats) {
+          final f = raw as Map<String, dynamic>;
+          final coords = (f['geometry'] as Map<String, dynamic>?)?['coordinates'] as List<dynamic>?;
+          if (coords == null || coords.length < 2) continue;
+          final lng = (coords[0] as num).toDouble();
+          final lat = (coords[1] as num).toDouble();
+          final props = (f['properties'] as Map<String, dynamic>?) ?? const {};
+          final cc = (props['countrycode'] ?? '').toString().toUpperCase();
+          if (cc.isNotEmpty && cc != 'IN') continue;
+          final rawParts = [
+            props['name'],
+            props['street'],
+            props['locality'] ?? props['district'],
+            props['city'] ?? props['county'],
+            props['state'],
+          ];
+          final parts = <String>[];
+          for (final p in rawParts) {
+            final s = p?.toString().trim() ?? '';
+            if (s.isNotEmpty && !parts.contains(s)) parts.add(s);
+          }
+          final pincode = (props['postcode'] ?? '').toString();
+          var disp = parts.isNotEmpty ? parts.join(', ') : clean;
+          if (pincode.isNotEmpty && !disp.contains(pincode)) {
+            disp = '$disp - $pincode';
+          }
+          if (!seen.add(disp.toLowerCase())) continue;
+          final dist = double.parse(distanceKmForLiveZone(lat, lng).toStringAsFixed(2));
+          out.add({
+            'display_name': disp,
+            'address': disp,
+            'landmark': (props['locality'] ?? props['district'] ?? props['street'] ?? '').toString(),
+            'pincode': pincode,
+            'latitude': lat,
+            'longitude': lng,
+            'distance_km': dist,
+            'within_zone': !liveRestrictionEnabled || dist <= liveDeliveryRadiusKm,
+          });
+        }
+        if (out.isNotEmpty) {
+          out.sort((a, b) {
+            final wa = a['within_zone'] == true ? 0 : 1;
+            final wb = b['within_zone'] == true ? 0 : 1;
+            if (wa != wb) return wa.compareTo(wb);
+            return ((a['distance_km'] as num).compareTo(b['distance_km'] as num));
+          });
+          return out.take(7).toList();
+        }
+      }
+
+      // 2. Fallback to OpenStreetMap Nominatim
+      final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+        'q': qFull,
+        'format': 'jsonv2',
+        'addressdetails': '1',
+        'limit': '6',
+        'countrycodes': 'in',
+        'viewbox': '78.25,17.56,78.52,17.34',
+        'bounded': '0',
+      });
+      final res = await http
+          .get(uri, headers: {'User-Agent': 'ThreeMonkeysMobile/1.0'})
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode == 200) {
+        final list = jsonDecode(res.body) as List<dynamic>;
+        return list.map((raw) {
+          final m = raw as Map<String, dynamic>;
+          final lat = double.tryParse(m['lat']?.toString() ?? '') ?? liveKitchenLat;
+          final lng = double.tryParse(m['lon']?.toString() ?? '') ?? liveKitchenLng;
+          final dist = double.parse(distanceKmForLiveZone(lat, lng).toStringAsFixed(2));
+          final addr = (m['address'] as Map<String, dynamic>?) ?? const {};
+          return <String, dynamic>{
+            'display_name': m['display_name']?.toString() ?? '',
+            'address': m['display_name']?.toString() ?? '',
+            'landmark': (addr['suburb'] ?? addr['neighbourhood'] ?? addr['road'] ?? '').toString(),
+            'pincode': (addr['postcode'] ?? '').toString(),
+            'latitude': lat,
+            'longitude': lng,
+            'distance_km': dist,
+            'within_zone': !liveRestrictionEnabled || dist <= liveDeliveryRadiusKm,
+          };
+        }).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<Map<String, dynamic>> reverseOpenMaps(double lat, double lng) async {
+    final dist = double.parse(distanceKmFromKitchen(lat, lng).toStringAsFixed(2));
+    final within = dist <= deliveryRadiusKm;
+    if (backendConnected) {
+      try {
+        final res = await http
+            .get(Uri.parse('$serverUrl/api/maps/reverse?lat=$lat&lng=$lng'))
+            .timeout(const Duration(seconds: 7));
+        if (res.statusCode == 200) {
+          return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+        }
+      } catch (_) {}
+    }
+    String address = 'Pinned Location (${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)})';
+    String landmark = '';
+    String pincode = '';
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'format': 'jsonv2',
+        'lat': '$lat',
+        'lon': '$lng',
+        'addressdetails': '1',
+      });
+      final res = await http
+          .get(uri, headers: {'User-Agent': 'ThreeMonkeysMobile/1.0'})
+          .timeout(const Duration(seconds: 7));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final addr = (data['address'] as Map<String, dynamic>?) ?? const {};
+        pincode = (addr['postcode'] ?? '').toString();
+        landmark = (addr['neighbourhood'] ?? addr['suburb'] ?? addr['road'] ?? '').toString();
+        final parts = [
+          addr['house_number'],
+          addr['road'],
+          addr['neighbourhood'] ?? addr['suburb'] ?? addr['village'],
+          addr['city'] ?? addr['town'] ?? addr['county'],
+        ].where((e) => e != null && e.toString().trim().isNotEmpty).map((e) => e.toString()).toList();
+        if (parts.isNotEmpty) {
+          address = parts.join(', ') + (pincode.isNotEmpty ? ' - $pincode' : '');
+        } else if ((data['display_name'] ?? '').toString().isNotEmpty) {
+          address = data['display_name'].toString();
+        }
+      }
+    } catch (_) {}
+    return {
+      'latitude': lat,
+      'longitude': lng,
+      'address': address,
+      'landmark': landmark,
+      'pincode': pincode,
+      'distance_km': dist,
+      'within_zone': within,
+      'message': within ? 'Within 6 km delivery zone ($dist km)' : comingSoonMessage(dist),
+    };
+  }
+
   Future<void> verifyOtpAndLogin({
     String name = '',
     required String phone,
     String address = '',
     String landmark = '',
     String pincode = '',
+    double? latitude,
+    double? longitude,
     required String otp,
     String mode = 'register',
   }) async {
+    if (mode == 'register' && latitude != null && longitude != null) {
+      final dist = distanceKmForLiveZone(latitude, longitude);
+      if (liveRestrictionEnabled && dist > liveDeliveryRadiusKm) {
+        throw Exception(comingSoonMessageForLiveZone(dist));
+      }
+    }
     isLoading = true;
     notifyListeners();
     try {
@@ -427,6 +678,8 @@ class KitchenStore extends ChangeNotifier {
             'address': address,
             'landmark': landmark,
             'pincode': pincode,
+            'latitude': ?latitude,
+            'longitude': ?longitude,
             'otp': otp,
             'mode': mode,
             'preferred_category': selectedCategory,
@@ -463,6 +716,9 @@ class KitchenStore extends ChangeNotifier {
           }
           user = existingUser;
         } else {
+          final distKm = (latitude != null && longitude != null)
+              ? double.parse(distanceKmFromKitchen(latitude, longitude).toStringAsFixed(2))
+              : null;
           user = UserProfile(
             id: 1,
             name: name.trim(),
@@ -470,6 +726,9 @@ class KitchenStore extends ChangeNotifier {
             address: address.trim(),
             landmark: landmark.trim(),
             pincode: pincode.trim(),
+            latitude: latitude,
+            longitude: longitude,
+            distanceKm: distKm,
             preferredCategory: selectedCategory,
             preferredNonVeg: selectedNonVegType,
           );
@@ -492,7 +751,15 @@ class KitchenStore extends ChangeNotifier {
     required String landmark,
     required String pincode,
     required String dietaryNotes,
+    double? latitude,
+    double? longitude,
   }) async {
+    if (latitude != null && longitude != null) {
+      final dist = distanceKmForLiveZone(latitude, longitude);
+      if (liveRestrictionEnabled && dist > liveDeliveryRadiusKm) {
+        throw Exception(comingSoonMessageForLiveZone(dist));
+      }
+    }
     final prefs = await SharedPreferences.getInstance();
     if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
       final res = await http.put(
@@ -503,6 +770,8 @@ class KitchenStore extends ChangeNotifier {
           'address': address,
           'landmark': landmark,
           'pincode': pincode,
+          'latitude': ?latitude,
+          'longitude': ?longitude,
           'dietary_notes': dietaryNotes,
           'preferred_category': selectedCategory,
           'preferred_non_veg': selectedNonVegType,
@@ -511,8 +780,16 @@ class KitchenStore extends ChangeNotifier {
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+      } else {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        throw Exception(body['detail'] ?? 'Failed to update profile');
       }
     } else if (user != null) {
+      final latVal = latitude ?? user!.latitude;
+      final lngVal = longitude ?? user!.longitude;
+      final distVal = (latVal != null && lngVal != null)
+          ? double.parse(distanceKmFromKitchen(latVal, lngVal).toStringAsFixed(2))
+          : user!.distanceKm;
       user = UserProfile(
         id: user!.id,
         name: name,
@@ -520,6 +797,9 @@ class KitchenStore extends ChangeNotifier {
         address: address,
         landmark: landmark,
         pincode: pincode,
+        latitude: latVal,
+        longitude: lngVal,
+        distanceKm: distVal,
         preferredCategory: selectedCategory,
         preferredNonVeg: selectedNonVegType,
         dietaryNotes: dietaryNotes,
@@ -571,7 +851,7 @@ class KitchenStore extends ChangeNotifier {
   List<BannerItem> get bottomBanners => banners.where((b) => b.placement == 'bottom').toList();
 
   Future<void> refreshAll() async {
-    await Future.wait([fetchMenu(), fetchPlans(), fetchBanners()]);
+    await Future.wait([fetchServiceArea(), fetchMenu(), fetchPlans(), fetchBanners()]);
     if (authToken != null) {
       await Future.wait([
         fetchActiveSubscription(),
@@ -579,6 +859,113 @@ class KitchenStore extends ChangeNotifier {
         fetchNotifications(triggerBannerOnNew: false),
       ]);
     }
+  }
+
+  Future<void> fetchServiceArea() async {
+    if (!backendConnected) return;
+    try {
+      final res = await http
+          .get(Uri.parse('$serverUrl/api/service-area'))
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        liveKitchenAddress = (body['kitchen_address'] ?? liveKitchenAddress).toString();
+        liveKitchenLat = (body['kitchen_lat'] as num?)?.toDouble() ?? liveKitchenLat;
+        liveKitchenLng = (body['kitchen_lng'] as num?)?.toDouble() ?? liveKitchenLng;
+        liveDeliveryRadiusKm = (body['max_radius_km'] as num?)?.toDouble() ?? liveDeliveryRadiusKm;
+        liveRestrictionEnabled = body['restriction_enabled'] != false;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> createRazorpayOrder({
+    required String orderType,
+    String? planType,
+    String? category,
+    String nonVegType = 'none',
+    String mealSlot = 'lunch',
+    String? startDate,
+    List<Map<String, dynamic>>? items,
+  }) async {
+    ensureUserInZoneOrThrow();
+    if (!await checkBackendHealth()) {
+      throw Exception("Cannot reach Three Monkeys server ($serverUrl). Start 'python app.py' on your PC and check USB/Wi-Fi.");
+    }
+    if (authToken == null || authToken!.startsWith('local_')) {
+      await _syncLocalAccountIfNeeded();
+    }
+    if (authToken == null || authToken!.startsWith('local_')) {
+      throw Exception('Please sign out and sign in once to connect your account for Razorpay.');
+    }
+    final res = await http.post(
+      Uri.parse('$serverUrl/api/create-order'),
+      headers: _authHeaders,
+      body: jsonEncode({
+        'order_type': orderType,
+        'plan_type': ?planType,
+        'category': ?category,
+        'non_veg_type': nonVegType,
+        'meal_slot': mealSlot,
+        'start_date': ?startDate,
+        'items': ?items,
+      }),
+    );
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(body['detail'] ?? 'Failed to initiate Razorpay order');
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> verifyRazorpayPayment({
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    required String orderType,
+    String? planType,
+    String? category,
+    String nonVegType = 'none',
+    String mealSlot = 'lunch',
+    String? startDate,
+    List<Map<String, dynamic>>? items,
+  }) async {
+    final res = await http.post(
+      Uri.parse('$serverUrl/api/verify-payment'),
+      headers: _authHeaders,
+      body: jsonEncode({
+        'razorpay_order_id': orderId,
+        'razorpay_payment_id': paymentId,
+        'razorpay_signature': signature,
+        'order_type': orderType,
+        'plan_type': ?planType,
+        'category': ?category,
+        'non_veg_type': nonVegType,
+        'meal_slot': mealSlot,
+        'start_date': ?startDate,
+        'payment_method': 'Razorpay',
+        'items': ?items,
+      }),
+    );
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(body['detail'] ?? 'Payment verification failed');
+    }
+    if (orderType == 'subscription' && body['subscription'] != null) {
+      activeSubscription = SubscriptionRecord.fromJson(body['subscription'] as Map<String, dynamic>);
+      await NotificationService.instance.showMenuPush(
+        id: 9001,
+        title: 'Three Monkeys Plan Activated!',
+        body: 'Your $planType ${categoryLabel(category ?? 'veg')} plan is active. Add-ons unlocked before 11:00 AM!',
+      );
+      await fetchAddons();
+    } else if (orderType == 'addon') {
+      addonCart.clear();
+      await fetchAddons();
+    }
+    await fetchNotifications(triggerBannerOnNew: false);
+    notifyListeners();
+    return body;
   }
 
   Future<void> fetchBanners() async {
@@ -724,9 +1111,9 @@ class KitchenStore extends ChangeNotifier {
       if (DateTime(startD.year, startD.month, startD.day).isBefore(todayOnly)) {
         throw Exception('Start date cannot be in the past');
       }
-      if (planType == 'daily' && startIso == todayIso && nowClock.hour >= 10) {
+      if (startIso == todayIso && nowClock.hour >= 10) {
         throw Exception(
-          'Same-day Daily plan booking is open between 12:00 AM and 10:00 AM only. Please choose an upcoming date.',
+          'Same-day plan booking is open between 12:00 AM and 10:00 AM only. Please choose an upcoming date.',
         );
       }
       final days = planType == 'daily' ? 1 : (planType == 'weekly' ? 7 : 30);

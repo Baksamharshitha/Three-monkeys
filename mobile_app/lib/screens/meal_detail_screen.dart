@@ -27,6 +27,7 @@ class _MealDetailScreenState extends State<MealDetailScreen>
   late String _nonVegType;
   late final AnimationController _zoomCtrl;
   late final Animation<double> _zoomOutScale;
+  bool _isPopping = false;
 
   @override
   void initState() {
@@ -84,8 +85,14 @@ class _MealDetailScreenState extends State<MealDetailScreen>
   }
 
   Future<void> _handleBackWithZoomIn() async {
-    await _zoomCtrl.reverse();
-    if (mounted) Navigator.pop(context);
+    if (_isPopping) return;
+    _isPopping = true;
+    try {
+      await _zoomCtrl.reverse();
+    } catch (_) {}
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -506,7 +513,9 @@ class _MealDetailScreenState extends State<MealDetailScreen>
                             category: widget.category,
                             nonVegType: _isNonVegCategory ? _nonVegType : 'none',
                           );
-                          Navigator.pop(context);
+                          if (Navigator.of(context).canPop()) {
+                            Navigator.of(context).pop();
+                          }
                           widget.onAddToPlan();
                         },
                         child: const Row(

@@ -5,15 +5,18 @@ import '../models/kitchen_models.dart';
 import '../services/kitchen_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/curved_blue_header.dart';
+import 'open_map_picker_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   final KitchenStore store;
   final VoidCallback? onGoToPlans;
+  final VoidCallback? onBack;
 
   const ProfileScreen({
     super.key,
     required this.store,
     this.onGoToPlans,
+    this.onBack,
   });
 
   @override
@@ -315,6 +318,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final landCtrl = TextEditingController(text: u?.landmark ?? '');
     final pinCtrl = TextEditingController(text: u?.pincode ?? '');
     final notesCtrl = TextEditingController(text: u?.dietaryNotes ?? '');
+    double? pickedLat = u?.latitude;
+    double? pickedLng = u?.longitude;
+    double? pickedDistKm = u?.distanceKm;
+    String? mapError;
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
@@ -323,87 +330,155 @@ class _ProfileScreenState extends State<ProfileScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          22,
-          18,
-          22,
-          MediaQuery.of(ctx).viewInsets.bottom + 26,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: AppColors.border,
-                    borderRadius: BorderRadius.circular(4),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            22,
+            18,
+            22,
+            MediaQuery.of(ctx).viewInsets.bottom + 26,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppColors.border,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Edit Delivery Address',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.navyDeep,
-                ),
-              ),
-              const SizedBox(height: 14),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name')),
-              const SizedBox(height: 10),
-              TextField(
-                controller: addrCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(labelText: 'Delivery Address'),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: TextField(controller: landCtrl, decoration: const InputDecoration(labelText: 'Landmark')),
+                const SizedBox(height: 16),
+                const Text(
+                  'Edit Delivery Address',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.navyDeep,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: TextField(controller: pinCtrl, decoration: const InputDecoration(labelText: 'Pincode')),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Delivering within 6 km of Madhapur kitchen (C9XQ+M89, Jai Hind Gandhi Rd).',
+                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.royalBlue,
+                      backgroundColor: AppColors.skyLight,
+                      side: const BorderSide(color: AppColors.royalBlue),
+                      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: () async {
+                      final res = await Navigator.of(ctx).push<MapLocationResult>(
+                        MaterialPageRoute(
+                          builder: (_) => OpenMapPickerScreen(
+                            store: store,
+                            initialLat: pickedLat,
+                            initialLng: pickedLng,
+                            initialAddress: addrCtrl.text.trim(),
+                          ),
+                        ),
+                      );
+                      if (res == null) return;
+                      setSheetState(() {
+                        addrCtrl.text = res.address;
+                        if (res.landmark.isNotEmpty) landCtrl.text = res.landmark;
+                        if (res.pincode.isNotEmpty) pinCtrl.text = res.pincode;
+                        pickedLat = res.latitude;
+                        pickedLng = res.longitude;
+                        pickedDistKm = res.distanceKm;
+                        mapError = null;
+                      });
+                    },
+                    icon: const Icon(Icons.map_outlined, size: 18),
+                    label: Text(
+                      pickedDistKm == null
+                          ? 'Pick Address on OpenStreetMap (6 km Radius)'
+                          : 'Pinned ${pickedDistKm!.toStringAsFixed(2)} km from Madhapur (Tap to Change)',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+                if (mapError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    mapError!,
+                    style: const TextStyle(
+                      color: AppColors.nonVegRed,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: notesCtrl,
-                decoration: const InputDecoration(labelText: 'Chef / Spice Notes'),
-              ),
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.royalBlue,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                  ),
-                  onPressed: () async {
-                    await store.updateProfile(
-                      name: nameCtrl.text.trim(),
-                      address: addrCtrl.text.trim(),
-                      landmark: landCtrl.text.trim(),
-                      pincode: pinCtrl.text.trim(),
-                      dietaryNotes: notesCtrl.text.trim(),
-                    );
-                    if (ctx.mounted) Navigator.pop(ctx, true);
-                  },
-                  child: const Text('Save Changes', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name')),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addrCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Delivery Address'),
                 ),
-              ),
-            ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextField(controller: landCtrl, decoration: const InputDecoration(labelText: 'Landmark')),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: TextField(controller: pinCtrl, decoration: const InputDecoration(labelText: 'Pincode')),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: const InputDecoration(labelText: 'Chef / Spice Notes'),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.royalBlue,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await store.updateProfile(
+                          name: nameCtrl.text.trim(),
+                          address: addrCtrl.text.trim(),
+                          landmark: landCtrl.text.trim(),
+                          pincode: pinCtrl.text.trim(),
+                          dietaryNotes: notesCtrl.text.trim(),
+                          latitude: pickedLat,
+                          longitude: pickedLng,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (e) {
+                        setSheetState(() {
+                          mapError = e.toString().replaceFirst('Exception: ', '');
+                        });
+                      }
+                    },
+                    child: const Text('Save Changes', style: TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -536,6 +611,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   curveDepthFactor: 0.80,
                   child: Row(
                     children: [
+                      if (widget.onBack != null) ...[
+                        GestureDetector(
+                          onTap: widget.onBack,
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            margin: const EdgeInsets.only(right: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.arrow_back_ios_new_rounded,
+                              color: Colors.white,
+                              size: 16,
+                            ),
+                          ),
+                        ),
+                      ],
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
@@ -1069,6 +1163,103 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                 const SizedBox(height: 16),
 
+                // Delivery Address & Kitchen Radius Status Card (mirrors Web /profile)
+                Container(
+                  padding: const EdgeInsets.all(15),
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: AppColors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: AppColors.skyLight,
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: const Icon(
+                              Icons.location_on_outlined,
+                              color: AppColors.royalBlue,
+                              size: 19,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              'Delivery Location & Zone',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.navyDeep,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => _showEditAddressSheet(context),
+                            child: const Text(
+                              'Edit / Map',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.royalBlue,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        (user?.address.isNotEmpty == true)
+                            ? user!.address
+                            : 'Tap Edit / Map to pin your delivery address on OpenStreetMap.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.textSecondary,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Builder(
+                        builder: (_) {
+                          final distKm = user?.distanceKm;
+                          final outOfZone = distKm != null &&
+                              store.liveRestrictionEnabled &&
+                              distKm > store.liveDeliveryRadiusKm;
+                          final label = distKm == null
+                              ? 'Madhapur Kitchen • ${store.liveDeliveryRadiusKm.toStringAsFixed(0)} km delivery radius'
+                              : (outOfZone
+                                  ? store.comingSoonMessageForLiveZone(distKm)
+                                  : 'Within ${store.liveDeliveryRadiusKm.toStringAsFixed(0)} km zone (${distKm.toStringAsFixed(2)} km from kitchen)');
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: outOfZone ? AppColors.nonVegRedBg : const Color(0xFFE8F6EE),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: outOfZone ? AppColors.nonVegRed : const Color(0xFF15803D),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+
                 // Grouped Clean Profile Card
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -1109,6 +1300,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           'Hold Meal Rule: Hold today or an upcoming meal before 8:00 AM of that day.',
                           'Add-Ons Window: Extra sides & protein add-ons can be ordered daily between 8:00 AM and 11:00 AM.',
                           'Subscription Support: Reach our kitchen desk at support@threemonkeys.kitchen.',
+                          'Kitchen Address: ${KitchenStore.kitchenAddress} (6 km Delivery Radius).',
                         ]),
                       ),
                       const Divider(height: 1, color: AppColors.border),

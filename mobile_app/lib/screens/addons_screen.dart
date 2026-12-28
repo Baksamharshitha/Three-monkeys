@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:razorpay_flutter/razorpay_flutter.dart';
 import '../services/kitchen_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/curved_blue_header.dart';
@@ -22,135 +23,38 @@ class AddonsScreen extends StatefulWidget {
 
 class _AddonsScreenState extends State<AddonsScreen> {
   bool _paying = false;
+  Razorpay? _razorpay;
+  List<Map<String, dynamic>> _pendingAddonItems = const [];
 
-  String _formatCountdown(int seconds) {
-    final h = seconds ~/ 3600;
-    final m = (seconds % 3600) ~/ 60;
-    final s = seconds % 60;
-    return '${h.toString().padLeft(2, '0')}h ${m.toString().padLeft(2, '0')}m ${s.toString().padLeft(2, '0')}s';
+  @override
+  void initState() {
+    super.initState();
+    try {
+      _razorpay = Razorpay()
+        ..on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleAddonRzpSuccess)
+        ..on(Razorpay.EVENT_PAYMENT_ERROR, _handleAddonRzpError);
+    } catch (_) {}
   }
 
-  Future<void> _checkoutAddons() async {
-    String method = 'UPI';
-    final total = widget.store.addonCartTotal;
+  @override
+  void dispose() {
+    _razorpay?.clear();
+    super.dispose();
+  }
 
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: AppColors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-      ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: const EdgeInsets.fromLTRB(22, 16, 22, 30),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: AppColors.border,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Book & Pay Add-Ons',
-                style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.navyDeep,
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Booking window: 8:00 AM \u2013 11:00 AM. Packed hot inside your 1:00 PM lunch box.',
-                style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(15),
-                decoration: BoxDecoration(
-                  color: AppColors.creamBg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Add-On Total',
-                      style: TextStyle(fontWeight: FontWeight.w500, color: AppColors.navyDeep),
-                    ),
-                    Text(
-                      '\u20B9${total.toInt()}',
-                      style: const TextStyle(
-                        fontSize: 21,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.royalBlue,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              ...['UPI', 'Card'].map((m) {
-                final sel = method == m;
-                return InkWell(
-                  onTap: () => setModalState(() => method = m),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(
-                      children: [
-                        Icon(
-                          sel ? Icons.radio_button_checked : Icons.radio_button_off,
-                          color: sel ? AppColors.royalBlue : AppColors.textSecondary,
-                        ),
-                        const SizedBox(width: 12),
-                        Text(
-                          m == 'UPI' ? 'UPI Instant Pay' : 'Debit / Credit Card',
-                          style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.royalBlue,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                  ),
-                  onPressed: () => Navigator.pop(ctx, method),
-                  child: Text(
-                    'Pay \u20B9${total.toInt()} & Book Add-Ons',
-                    style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 15),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (chosen == null) return;
-    setState(() => _paying = true);
+  Future<void> _handleAddonRzpSuccess(PaymentSuccessResponse response) async {
     try {
-      final order = await widget.store.bookAndPayAddons(chosen);
+      await widget.store.verifyRazorpayPayment(
+        orderId: response.orderId ?? '',
+        paymentId: response.paymentId ?? '',
+        signature: response.signature ?? '',
+        orderType: 'addon',
+        items: _pendingAddonItems,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Add-on booked & paid! Ref: ${order.paymentRef}'),
+            content: Text('Add-on booked & paid via Razorpay! Ref: ${response.paymentId ?? ''}'),
             backgroundColor: AppColors.royalBlue,
           ),
         );
@@ -166,6 +70,179 @@ class _AddonsScreenState extends State<AddonsScreen> {
       }
     } finally {
       if (mounted) setState(() => _paying = false);
+    }
+  }
+
+  void _handleAddonRzpError(PaymentFailureResponse response) {
+    if (!mounted) return;
+    setState(() => _paying = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(response.message ?? 'Add-on payment cancelled or failed.'),
+        backgroundColor: AppColors.nonVegRed,
+      ),
+    );
+  }
+
+  String _formatCountdown(int seconds) {
+    final h = seconds ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+    final s = seconds % 60;
+    return '${h.toString().padLeft(2, '0')}h ${m.toString().padLeft(2, '0')}m ${s.toString().padLeft(2, '0')}s';
+  }
+
+  Future<void> _checkoutAddons() async {
+    try {
+      widget.store.ensureUserInZoneOrThrow();
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.nonVegRed,
+        ),
+      );
+      return;
+    }
+
+    final total = widget.store.addonCartTotal;
+    final proceed = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: AppColors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(22, 16, 22, 30),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.border,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Book & Pay Add-Ons',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w600,
+                color: AppColors.navyDeep,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Booking window: 8:00 AM \u2013 11:00 AM. Packed hot inside your 1:00 PM lunch box.',
+              style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(
+                color: AppColors.creamBg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Add-On Total',
+                    style: TextStyle(fontWeight: FontWeight.w500, color: AppColors.navyDeep),
+                  ),
+                  Text(
+                    '\u20B9${total.toInt()}',
+                    style: const TextStyle(
+                      fontSize: 21,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.royalBlue,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.skyLight,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.verified_user_outlined, size: 17, color: AppColors.royalBlue),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Secured by Razorpay Checkout (UPI, Cards & Netbanking)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppColors.navyDeep),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.royalBlue,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(
+                  'Pay \u20B9${total.toInt()} with Razorpay',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (proceed != true) return;
+    setState(() => _paying = true);
+    try {
+      final itemsPayload = widget.store.addonCart.entries
+          .map((e) => {'addon_id': e.key, 'quantity': e.value})
+          .toList();
+      _pendingAddonItems = itemsPayload;
+      final order = await widget.store.createRazorpayOrder(
+        orderType: 'addon',
+        items: itemsPayload,
+      );
+      final u = widget.store.user;
+      _razorpay?.open({
+        'key': order['key_id'],
+        'amount': order['amount'],
+        'currency': order['currency'] ?? 'INR',
+        'name': 'Three Monkeys Cloud Kitchen',
+        'description': 'Kitchen Add-Ons (1:00 PM Lunch)',
+        'order_id': order['order_id'],
+        'prefill': {
+          'name': u?.name ?? '',
+          'contact': u?.phone ?? '',
+        },
+        'theme': {'color': '#0B4394'},
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _paying = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: AppColors.nonVegRed,
+          ),
+        );
+      }
     }
   }
 

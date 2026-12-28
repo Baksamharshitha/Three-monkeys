@@ -328,4 +328,87 @@ void main() {
     expect(store.notifications, isEmpty);
     expect(find.text('No notifications right now'), findsOneWidget);
   });
+
+  testWidgets('Madhapur 6km delivery zone math & OpenStreetMap picker trigger in Register and Profile',
+      (tester) async {
+    expect(KitchenStore.kitchenAddress, contains('C9XQ+M89'));
+    expect(KitchenStore.deliveryRadiusKm, 6.0);
+    expect(KitchenStore.isWithinDeliveryZone(17.4480, 78.3910), isTrue);
+    expect(KitchenStore.isWithinDeliveryZone(17.3616, 78.4747), isFalse);
+    final farDist = KitchenStore.distanceKmFromKitchen(17.3616, 78.4747);
+    expect(KitchenStore.comingSoonMessage(farDist).toLowerCase(), contains('coming soon to your place'));
+
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(ThreeMonkeysApp(store: store));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+
+    await tester.tap(find.text('Get Started'));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Pick Address on OpenStreetMap (6 km Madhapur)'), findsOneWidget);
+  });
+
+  testWidgets('Subscription screen blocks Today after 10AM for Daily, Weekly, and Monthly plans',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+
+    await store.adminToggleDemoClock(true, time: '13:30');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(),
+        home: Scaffold(body: SubscriptionScreen(store: store)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    for (final planLabel in ['Daily Trial', 'Weekly Flex', 'Monthly Pro']) {
+      await tester.ensureVisible(find.text(planLabel));
+      await tester.pump();
+      await tester.tap(find.text(planLabel));
+      await tester.pump();
+      expect(find.text('Today Closed'), findsOneWidget);
+    }
+  });
+
+  testWidgets('MainShell back arrow & system back return from Plans/Profile to Home', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+    store.user = UserProfile(
+      id: 1,
+      name: 'Harshi',
+      phone: '+919876543210',
+      address: 'VIP Hills, Madhapur, Hyderabad',
+      latitude: 17.4540,
+      longitude: 78.3880,
+      distanceKm: 0.04,
+    );
+
+    await tester.pumpWidget(ThreeMonkeysApp(store: store));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Switch to Plans tab
+    await tester.tap(find.byTooltip('Plans'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Curated Meal Plans'), findsOneWidget);
+
+    // Tap top-left back icon inside SubscriptionScreen -> returns to Home
+    await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('View Details'), findsOneWidget);
+  });
 }

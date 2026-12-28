@@ -9,6 +9,8 @@ def render_admin_page(active_nav: str) -> str:
   <link rel="icon" href="/admin/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
     :root {
       --bg:#0f1216; --card:#1b2028; --border:#2b323d; --text:#f8fafc; --muted:#94a3b8;
@@ -113,6 +115,7 @@ async function handleAdminLogin(e) {
         ("addons", "/admin/addons", "🥗", "Add On Menu"),
         ("banners", "/admin/banners", "🖼️", "Banners"),
         ("notifications", "/admin/notifications", "🔔", "Push Notifications"),
+        ("delivery_zone", "/admin/delivery-zone", "📍", "Address Restriction"),
     ]
     nav_html = "\n".join(
         f'<a href="{href}" class="nav-item {"active" if key == active_nav else ""}">'
@@ -129,6 +132,7 @@ async function handleAdminLogin(e) {
         "addons": ("Add On Menu", "Manage daily 8:00 AM – 11:00 AM add-on dishes & track customer add-on orders"),
         "banners": ("App Banners", "Create & manage Top Hero and Bottom Promo banners shown inside the mobile app"),
         "notifications": ("Push Notifications", "Send Out for Delivery alerts to all users & broadcast custom kitchen updates"),
+        "delivery_zone": ("Address Restriction & 6 km Zone", "Configure kitchen coordinates, OpenStreetMap radius limit & reset back to Madhapur"),
     }
     title, subtitle = page_titles.get(active_nav, page_titles["overview"])
 
@@ -141,6 +145,8 @@ async function handleAdminLogin(e) {
   <link rel="icon" href="/admin/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
     :root {{
       --bg:#0f1216; --sidebar:#151920; --card:#1b2028; --card-alt:#212731;
@@ -369,7 +375,7 @@ async function renderUsers() {{
           ${{users.map(u => `
             <tr>
               <td><b>${{esc(u.name || 'Customer')}}</b><br/><span style="color:var(--muted)">${{esc(u.phone)}}</span></td>
-              <td>${{esc(u.address || '-')}}<br/><span style="color:var(--muted);font-size:11.5px">${{esc(u.landmark || '')}} ${{esc(u.pincode || '')}}</span></td>
+              <td>${{esc(u.address || '-')}}<br/><span style="color:var(--muted);font-size:11.5px">${{esc(u.landmark || '')}} ${{esc(u.pincode || '')}}</span>${{u.distance_km != null ? `<br/><span class="pill ${{u.distance_km <= 6 ? 'green' : 'red'}}" style="margin-top:4px">${{Number(u.distance_km).toFixed(2)}} km</span>` : ''}}</td>
               <td><span class="pill">${{esc(u.preferred_category)}}${{u.preferred_non_veg && u.preferred_non_veg!=='none' ? ' • ' + esc(u.preferred_non_veg) : ''}}</span></td>
               <td>${{u.subscription_count || 0}} plan(s)</td>
               <td style="color:var(--muted)">${{esc(u.created_at)}}</td>
@@ -1014,6 +1020,123 @@ async function sendPushNow() {{
   renderNotifications();
 }}
 
+let _adminMap = null;
+let _adminMarker = null;
+let _adminCircle = null;
+
+async function renderDeliveryZone() {{
+  const d = await api('/api/admin/settings/delivery-zone');
+  const st = d.stats || {{ pinned_users: 0, within_zone_users: 0, outside_zone_users: 0 }};
+
+  document.getElementById('content').innerHTML = `
+    <div class="grid-kpi">
+      <div class="card"><div class="kpi-lbl">Delivery Radius Limit</div><div class="kpi-val" style="color:var(--ember)">${{d.max_radius_km}} km</div></div>
+      <div class="card"><div class="kpi-lbl">Restriction Mode</div><div class="kpi-val" style="color:${{d.restriction_enabled ? 'var(--green)' : 'var(--amber)'}}">${{d.restriction_enabled ? 'ENFORCED' : 'PAUSED'}}</div></div>
+      <div class="card"><div class="kpi-lbl">Within Zone Users</div><div class="kpi-val" style="color:var(--green)">${{st.within_zone_users}}</div></div>
+      <div class="card"><div class="kpi-lbl">Outside Zone Users</div><div class="kpi-val" style="color:var(--red)">${{st.outside_zone_users}}</div></div>
+    </div>
+
+    <div class="cols-2">
+      <div class="card">
+        <h3 style="margin-top:0">Kitchen Hub &amp; Radius Settings</h3>
+        <p style="color:var(--muted);font-size:12.5px">Customers selecting an address beyond the radius receive: <i>"We're coming soon to your place!"</i> on both Web and Mobile.</p>
+        <label>Kitchen Address</label>
+        <textarea id="dz_addr" rows="3">${{esc(d.kitchen_address || '')}}</textarea>
+        <div class="cols-2" style="gap:10px">
+          <div>
+            <label>Kitchen Latitude</label>
+            <input id="dz_lat" type="number" step="0.000001" value="${{d.kitchen_lat}}" oninput="syncAdminMapCircle()" />
+          </div>
+          <div>
+            <label>Kitchen Longitude</label>
+            <input id="dz_lng" type="number" step="0.000001" value="${{d.kitchen_lng}}" oninput="syncAdminMapCircle()" />
+          </div>
+        </div>
+        <div class="cols-2" style="gap:10px">
+          <div>
+            <label>Delivery Radius (km)</label>
+            <input id="dz_radius" type="number" step="0.5" min="0.5" max="100" value="${{d.max_radius_km}}" oninput="syncAdminMapCircle()" />
+          </div>
+          <div>
+            <label>Distance Restriction</label>
+            <select id="dz_enabled">
+              <option value="true" ${{d.restriction_enabled ? 'selected' : ''}}>Enabled (Block &gt; Radius)</option>
+              <option value="false" ${{!d.restriction_enabled ? 'selected' : ''}}>Disabled (Allow All)</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">
+          <button onclick="saveDeliveryZone()">Save Address Restriction</button>
+          <button class="sec" onclick="resetDeliveryZone()">Reset to Madhapur (C9XQ+M89, 6 km)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">Live OpenStreetMap Delivery Radius Preview</h3>
+        <p style="color:var(--muted);font-size:12.5px">Click on the map or drag the pin to reposition the kitchen hub, then click <b>Save Address Restriction</b>.</p>
+        <div id="admin_osm_map" style="height:360px;border-radius:14px;border:1px solid var(--border);overflow:hidden;background:#101318"></div>
+      </div>
+    </div>`;
+
+  setTimeout(() => {{
+    const el = document.getElementById('admin_osm_map');
+    if (!el || typeof window.L === 'undefined') return;
+    _adminMap = L.map('admin_osm_map').setView([d.kitchen_lat, d.kitchen_lng], 12);
+    L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }}).addTo(_adminMap);
+    _adminCircle = L.circle([d.kitchen_lat, d.kitchen_lng], {{
+      radius: Number(d.max_radius_km) * 1000,
+      color: '#ff6b2c',
+      fillColor: '#ff6b2c',
+      fillOpacity: 0.14,
+      weight: 2
+    }}).addTo(_adminMap);
+    _adminMarker = L.marker([d.kitchen_lat, d.kitchen_lng], {{ draggable: true }}).addTo(_adminMap);
+    _adminMarker.on('dragend', () => {{
+      const p = _adminMarker.getLatLng();
+      document.getElementById('dz_lat').value = p.lat.toFixed(6);
+      document.getElementById('dz_lng').value = p.lng.toFixed(6);
+      syncAdminMapCircle();
+    }});
+    _adminMap.on('click', (ev) => {{
+      document.getElementById('dz_lat').value = ev.latlng.lat.toFixed(6);
+      document.getElementById('dz_lng').value = ev.latlng.lng.toFixed(6);
+      syncAdminMapCircle();
+    }});
+  }}, 40);
+}}
+
+function syncAdminMapCircle() {{
+  const lat = Number(document.getElementById('dz_lat')?.value || 17.454162);
+  const lng = Number(document.getElementById('dz_lng')?.value || 78.388359);
+  const rad = Math.max(0.5, Number(document.getElementById('dz_radius')?.value || 6));
+  if (_adminMarker) _adminMarker.setLatLng([lat, lng]);
+  if (_adminCircle) _adminCircle.setLatLng([lat, lng]).setRadius(rad * 1000);
+}}
+
+async function saveDeliveryZone() {{
+  await api('/api/admin/settings/delivery-zone', {{
+    method: 'PUT',
+    body: JSON.stringify({{
+      kitchen_address: document.getElementById('dz_addr').value.trim(),
+      kitchen_lat: Number(document.getElementById('dz_lat').value),
+      kitchen_lng: Number(document.getElementById('dz_lng').value),
+      delivery_radius_km: Number(document.getElementById('dz_radius').value || 6),
+      restriction_enabled: document.getElementById('dz_enabled').value === 'true'
+    }})
+  }});
+  toast('Delivery zone & address restriction updated!');
+  renderDeliveryZone();
+}}
+
+async function resetDeliveryZone() {{
+  await api('/api/admin/settings/delivery-zone/reset', {{ method: 'POST' }});
+  toast('Reset to Madhapur Kitchen (C9XQ+M89, 6 km)!');
+  renderDeliveryZone();
+}}
+
 function initPage() {{
   if (PAGE === 'overview') renderOverview();
   else if (PAGE === 'users') renderUsers();
@@ -1023,6 +1146,7 @@ function initPage() {{
   else if (PAGE === 'addons') renderAddons();
   else if (PAGE === 'banners') renderBanners();
   else if (PAGE === 'notifications') renderNotifications();
+  else if (PAGE === 'delivery_zone') renderDeliveryZone();
 }}
 initPage();
 </script>

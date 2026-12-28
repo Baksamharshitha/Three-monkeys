@@ -178,7 +178,13 @@ def test_weekly_and_monthly_hold_carries_forward_and_daily_cannot_hold(tmp_path:
             )
             assert r_hold_daily.status_code == 400
 
-            # Weekly plan CAN hold and extends end date by +1 day per held day
+            # Weekly plan CAN hold and extends end date by +1 day per held day (book before 10 AM so Today is in window)
+            admin_hdr = {"X-Admin-Pin": "1234"}
+            await client.post(
+                "/api/admin/settings/clock",
+                headers=admin_hdr,
+                json={"demo_clock_enabled": True, "demo_clock_time": "07:45"},
+            )
             r_weekly = await client.post(
                 "/api/subscriptions",
                 headers=headers,
@@ -215,7 +221,6 @@ def test_weekly_and_monthly_hold_carries_forward_and_daily_cannot_hold(tmp_path:
             assert date.fromisoformat(r_unhold.json()["subscription"]["effective_end_date"]) == orig_end
 
             # Same-day hold cutoff at 8:00 AM (08:15 blocked, 07:45 allowed)
-            admin_hdr = {"X-Admin-Pin": "1234"}
             today_iso = date.today().isoformat()
             await client.post(
                 "/api/admin/settings/clock",
@@ -663,7 +668,7 @@ def test_daily_plan_10am_cutoff_and_upcoming_dates(tmp_path: Path):
             today_iso = date.today().isoformat()
             tomorrow_iso = (date.today() + timedelta(days=1)).isoformat()
 
-            # 1. Between 12:00 AM and 10:00 AM (09:15) -> Today IS allowed for Daily plan
+            # 1. Between 12:00 AM and 10:00 AM (09:15) -> Today IS allowed for Daily, Weekly & Monthly plans
             await client.post(
                 "/api/admin/settings/clock",
                 headers=admin_hdr,
@@ -673,15 +678,16 @@ def test_daily_plan_10am_cutoff_and_upcoming_dates(tmp_path: Path):
             assert plans_am["daily_booking_window"]["can_book_today"] is True
             assert plans_am["daily_booking_window"]["min_start_date"] == today_iso
 
-            r_today_ok = await client.post(
-                "/api/subscriptions",
-                headers=headers,
-                json={"plan_type": "daily", "category": "veg", "meal_slot": "lunch", "start_date": today_iso},
-            )
-            assert r_today_ok.status_code == 200
-            assert r_today_ok.json()["subscription"]["start_date"] == today_iso
+            for ptype in ("daily", "weekly", "monthly"):
+                r_today_ok = await client.post(
+                    "/api/subscriptions",
+                    headers=headers,
+                    json={"plan_type": ptype, "category": "veg", "meal_slot": "lunch", "start_date": today_iso},
+                )
+                assert r_today_ok.status_code == 200
+                assert r_today_ok.json()["subscription"]["start_date"] == today_iso
 
-            # 2. After 10:00 AM (13:30 / after 1 PM) -> Today MUST be blocked for Daily plan
+            # 2. After 10:00 AM (13:30 / after 1 PM) -> Today MUST be blocked for Daily, Weekly & Monthly plans
             await client.post(
                 "/api/admin/settings/clock",
                 headers=admin_hdr,
@@ -691,37 +697,155 @@ def test_daily_plan_10am_cutoff_and_upcoming_dates(tmp_path: Path):
             assert plans_pm["daily_booking_window"]["can_book_today"] is False
             assert plans_pm["daily_booking_window"]["min_start_date"] == tomorrow_iso
 
-            r_today_blocked = await client.post(
-                "/api/subscriptions",
-                headers=headers,
-                json={"plan_type": "daily", "category": "veg", "meal_slot": "lunch", "start_date": today_iso},
-            )
-            assert r_today_blocked.status_code == 400
+            for ptype in ("daily", "weekly", "monthly"):
+                r_today_blocked = await client.post(
+                    "/api/subscriptions",
+                    headers=headers,
+                    json={"plan_type": ptype, "category": "veg", "meal_slot": "lunch", "start_date": today_iso},
+                )
+                assert r_today_blocked.status_code == 400
 
-            r_rzp_blocked = await client.post(
-                "/api/create-order",
-                headers=headers,
-                json={
-                    "order_type": "subscription",
-                    "plan_type": "daily",
-                    "category": "veg",
-                    "meal_slot": "lunch",
-                    "start_date": today_iso,
-                },
-            )
-            assert r_rzp_blocked.status_code == 400
+                r_rzp_blocked = await client.post(
+                    "/api/create-order",
+                    headers=headers,
+                    json={
+                        "order_type": "subscription",
+                        "plan_type": ptype,
+                        "category": "veg",
+                        "meal_slot": "lunch",
+                        "start_date": today_iso,
+                    },
+                )
+                assert r_rzp_blocked.status_code == 400
 
-            # Selecting an upcoming date (tomorrow) succeeds
-            r_tomorrow_ok = await client.post(
-                "/api/subscriptions",
-                headers=headers,
-                json={"plan_type": "daily", "category": "veg", "meal_slot": "lunch", "start_date": tomorrow_iso},
-            )
-            assert r_tomorrow_ok.status_code == 200
-            assert r_tomorrow_ok.json()["subscription"]["start_date"] == tomorrow_iso
+                # Selecting an upcoming date (tomorrow) succeeds for all plans
+                r_tomorrow_ok = await client.post(
+                    "/api/subscriptions",
+                    headers=headers,
+                    json={"plan_type": ptype, "category": "veg", "meal_slot": "lunch", "start_date": tomorrow_iso},
+                )
+                assert r_tomorrow_ok.status_code == 200
+                assert r_tomorrow_ok.json()["subscription"]["start_date"] == tomorrow_iso
 
             plans_html = (await client.get("/plans")).text
             assert "getDailyBookingInfo" in plans_html
             assert "plan_start_date_inp" in plans_html
+
+    asyncio.run(run())
+
+
+def test_6km_madhapur_delivery_zone_and_open_maps(tmp_path: Path):
+    async def run():
+        async with make_client(tmp_path) as client:
+            # 1. Service-area endpoint returns exact Madhapur kitchen & 6km rule
+            area_in = (await client.get("/api/service-area", params={"lat": 17.4480, "lng": 78.3910})).json()
+            assert "C9XQ+M89" in area_in["kitchen_address"]
+            assert area_in["max_radius_km"] == 6.0
+            assert area_in["within_zone"] is True
+            assert area_in["distance_km"] < 2.0
+
+            area_out = (await client.get("/api/service-area", params={"lat": 17.3850, "lng": 78.4867})).json()
+            assert area_out["within_zone"] is False
+            assert area_out["distance_km"] > 6.0
+            assert "coming soon to your place" in area_out["message"].lower()
+
+            # 2. Registration > 6km rejected with coming-soon message
+            r_otp = await client.post("/api/auth/request-otp", json={"phone": "9876500111", "mode": "register"})
+            assert r_otp.status_code == 200
+            otp = r_otp.json()["demo_otp"]
+
+            r_fail = await client.post(
+                "/api/auth/verify-otp",
+                json={
+                    "name": "Far User",
+                    "phone": "9876500111",
+                    "address": "Charminar, Hyderabad",
+                    "latitude": 17.3616,
+                    "longitude": 78.4747,
+                    "otp": otp,
+                    "mode": "register",
+                },
+            )
+            assert r_fail.status_code == 400
+            assert "coming soon to your place" in r_fail.json()["detail"].lower()
+
+            # 3. Registration within 6km succeeds and stores coordinates + distance
+            r_ok = await client.post(
+                "/api/auth/verify-otp",
+                json={
+                    "name": "Madhapur User",
+                    "phone": "9876500111",
+                    "address": "VIP Hills, Jaihind Enclave, Madhapur",
+                    "latitude": 17.4520,
+                    "longitude": 78.3870,
+                    "otp": otp,
+                    "mode": "register",
+                },
+            )
+            assert r_ok.status_code == 200
+            user_data = r_ok.json()["user"]
+            assert user_data["distance_km"] is not None
+            assert user_data["distance_km"] <= 6.0
+            hdrs = {"Authorization": f"Bearer {r_ok.json()['token']}"}
+
+            # 4. Profile update > 6km rejected, <= 6km succeeds
+            r_upd_out = await client.put(
+                "/api/users/me",
+                headers=hdrs,
+                json={"address": "LB Nagar, Hyderabad", "latitude": 17.3457, "longitude": 78.5522},
+            )
+            assert r_upd_out.status_code == 400
+            assert "coming soon to your place" in r_upd_out.json()["detail"].lower()
+
+            r_upd_in = await client.put(
+                "/api/users/me",
+                headers=hdrs,
+                json={"address": "HITEC City, Madhapur", "latitude": 17.4435, "longitude": 78.3772},
+            )
+            assert r_upd_in.status_code == 200
+            assert r_upd_in.json()["user"]["distance_km"] <= 6.0
+
+            # 5. Customer Web includes Leaflet OpenStreetMap, typeahead & kitchen address
+            web_html = (await client.get("/login")).text
+            assert "leaflet" in web_html.lower()
+            assert "openstreetmap.org" in web_html.lower()
+            assert "C9XQ+M89" in web_html
+            assert "openMapPicker" in web_html
+            assert "debouncedMapSearch" in web_html
+
+            # 6. Admin Address Restriction page & reset API
+            admin_hdr = {"X-Admin-Pin": "1234"}
+            dz_page = await client.get("/admin/delivery-zone")
+            assert dz_page.status_code == 200
+            assert "Address Restriction" in dz_page.text
+            assert "renderDeliveryZone" in dz_page.text
+
+            dz_get = (await client.get("/api/admin/settings/delivery-zone", headers=admin_hdr)).json()
+            assert dz_get["max_radius_km"] == 6.0
+            assert dz_get["restriction_enabled"] is True
+
+            # Admin expands radius to 25 km -> LB Nagar becomes within_zone
+            dz_upd = await client.put(
+                "/api/admin/settings/delivery-zone",
+                headers=admin_hdr,
+                json={
+                    "kitchen_address": dz_get["kitchen_address"],
+                    "kitchen_lat": dz_get["kitchen_lat"],
+                    "kitchen_lng": dz_get["kitchen_lng"],
+                    "delivery_radius_km": 25.0,
+                    "restriction_enabled": True,
+                },
+            )
+            assert dz_upd.status_code == 200
+            area_expanded = (await client.get("/api/service-area", params={"lat": 17.3457, "lng": 78.5522})).json()
+            assert area_expanded["within_zone"] is True
+
+            # Admin clicks Reset -> restores Madhapur 6.0 km and blocks >6km again
+            dz_reset = await client.post("/api/admin/settings/delivery-zone/reset", headers=admin_hdr)
+            assert dz_reset.status_code == 200
+            assert dz_reset.json()["max_radius_km"] == 6.0
+            assert "C9XQ+M89" in dz_reset.json()["kitchen_address"]
+            area_restored = (await client.get("/api/service-area", params={"lat": 17.3457, "lng": 78.5522})).json()
+            assert area_restored["within_zone"] is False
 
     asyncio.run(run())

@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
+import httpx
 from pydantic import BaseModel, Field
 import razorpay
 
@@ -56,6 +57,10 @@ from backend.customer_web import render_customer_web
 from backend.database import DB_PATH, db_session, init_db
 from backend.logic import (
     BASE_PLAN_PRICING,
+    DELIVERY_RADIUS_KM,
+    KITCHEN_ADDRESS,
+    KITCHEN_LAT,
+    KITCHEN_LNG,
     NON_VEG_CATEGORIES,
     PLAN_DURATION_DAYS,
     PLAN_META,
@@ -64,12 +69,15 @@ from backend.logic import (
     VALID_NON_VEG_TYPES,
     VALID_PLAN_TYPES,
     build_subscription_calendar,
+    check_delivery_zone,
     compute_plan_price,
     get_active_subscription_for_user,
     get_addon_window_status,
+    get_delivery_zone_config,
     get_kitchen_now,
     get_pricing_matrix,
     get_setting,
+    haversine_km,
     is_menu_visible_at,
     normalize_non_veg_type,
     recalculate_effective_end_date,
@@ -135,6 +143,8 @@ class VerifyOtpIn(BaseModel):
     address: str = ""
     landmark: str = ""
     pincode: str = ""
+    latitude: float | None = None
+    longitude: float | None = None
     otp: str = Field(..., min_length=4, max_length=6)
     mode: str = "register"
     preferred_category: str = "veg"
@@ -146,6 +156,8 @@ class UpdateProfileIn(BaseModel):
     address: str | None = None
     landmark: str | None = None
     pincode: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
     preferred_category: str | None = None
     preferred_non_veg: str | None = None
     dietary_notes: str | None = None
@@ -286,6 +298,14 @@ class AdminClockSettingsIn(BaseModel):
     demo_clock_time: str = "09:30"
 
 
+class AdminDeliveryZoneIn(BaseModel):
+    kitchen_address: str = Field(..., min_length=3, max_length=300)
+    kitchen_lat: float = Field(..., ge=-90.0, le=90.0)
+    kitchen_lng: float = Field(..., ge=-180.0, le=180.0)
+    delivery_radius_km: float = Field(6.0, ge=0.5, le=100.0)
+    restriction_enabled: bool = True
+
+
 class AdminPushIn(BaseModel):
     title: str
     body: str
@@ -364,6 +384,8 @@ def get_public_web_config() -> dict[str, Any]:
     except HTTPException:
         rzp_key_id = ""
     fcm = get_fcm_config()
+    with db_session() as conn:
+        zone_cfg = get_delivery_zone_config(conn)
     return {
         "public_api_base_url": os.getenv("PUBLIC_API_BASE_URL", "http://127.0.0.1:8000").strip(),
         "ws_notifications_path": os.getenv("WS_NOTIFICATIONS_PATH", "/ws/notifications").strip(),
@@ -375,9 +397,16 @@ def get_public_web_config() -> dict[str, Any]:
         "fcm_enabled": fcm["enabled"],
         "fcm_project_id": fcm["project_id"],
         "support_email": os.getenv("BRAND_SUPPORT_EMAIL", "support@threemonkeys.kitchen").strip(),
+        "kitchen": {
+            "address": zone_cfg["kitchen_address"],
+            "lat": zone_cfg["kitchen_lat"],
+            "lng": zone_cfg["kitchen_lng"],
+            "radius_km": zone_cfg["max_radius_km"],
+            "restriction_enabled": zone_cfg["restriction_enabled"],
+        },
         "social": {
-            "instagram": os.getenv("SOCIAL_INSTAGRAM_URL", "https://instagram.com").strip(),
-            "facebook": os.getenv("SOCIAL_FACEBOOK_URL", "https://facebook.com").strip(),
+            "instagram": os.getenv("SOCIAL_INSTAGRAM_URL", "https://www.instagram.com/3monkeyscloudkitchen?cnvx=eWdqNzFvczA4M2Uw").strip(),
+            "facebook": os.getenv("SOCIAL_FACEBOOK_URL", "https://www.facebook.com/share/1EPpEQRgS2/").strip(),
             "youtube": os.getenv("SOCIAL_YOUTUBE_URL", "https://youtube.com").strip(),
         },
     }
@@ -453,6 +482,217 @@ def serialize_subscription(conn, sub_row) -> dict[str, Any]:
         d["menu_items"] = []
     d.update(cal)
     return d
+
+
+# ---------- Delivery Zone & OpenStreetMap Endpoints ----------
+
+def require_delivery_zone(
+    latitude: float | None,
+    longitude: float | None,
+    conn: Any = None,
+) -> float | None:
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(status_code=400, detail="Both latitude and longitude are required")
+    if latitude is None or longitude is None:
+        return None
+    if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
+        raise HTTPException(status_code=400, detail="Invalid map coordinates")
+    if conn is None:
+        with db_session() as sconn:
+            zone = check_delivery_zone(latitude, longitude, conn=sconn)
+    else:
+        zone = check_delivery_zone(latitude, longitude, conn=conn)
+    if not zone["within_zone"]:
+        raise HTTPException(status_code=400, detail=zone["message"])
+    return zone["distance_km"]
+
+
+def ensure_user_within_delivery_zone(conn: Any, user_id: int) -> None:
+    row = conn.execute("SELECT latitude, longitude FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row and row["latitude"] is not None and row["longitude"] is not None:
+        require_delivery_zone(float(row["latitude"]), float(row["longitude"]), conn=conn)
+
+
+@app.get("/api/service-area")
+def get_service_area(lat: float | None = None, lng: float | None = None):
+    with db_session() as conn:
+        return check_delivery_zone(lat, lng, conn=conn)
+
+
+@app.get("/api/maps/search")
+async def search_open_maps(q: str = ""):
+    with db_session() as conn:
+        kitchen_info = check_delivery_zone(None, None, conn=conn)
+
+    query = q.strip()
+    if len(query) < 2:
+        return {"results": [], "kitchen": kitchen_info}
+
+    search_q = query if ("hyderabad" in query.lower() or "telangana" in query.lower() or "500" in query) else f"{query}, Hyderabad, Telangana"
+    headers = {"User-Agent": "ThreeMonkeysCloudKitchen/1.0 (rarecafehyd@gmail.com)"}
+    candidates: list[dict[str, Any]] = []
+
+    # 1. Fast OpenStreetMap autocomplete via Photon (handles partial words smoothly)
+    try:
+        async with httpx.AsyncClient(timeout=5.0, headers=headers) as client:
+            p_resp = await client.get(
+                "https://photon.komoot.io/api/",
+                params={
+                    "q": search_q,
+                    "lat": kitchen_info["kitchen_lat"],
+                    "lon": kitchen_info["kitchen_lng"],
+                    "limit": 8,
+                    "lang": "en",
+                },
+            )
+            if p_resp.status_code == 200:
+                feats = p_resp.json().get("features") or []
+                for f in feats:
+                    coords = (f.get("geometry") or {}).get("coordinates") or []
+                    if len(coords) < 2:
+                        continue
+                    lng_v = float(coords[0])
+                    lat_v = float(coords[1])
+                    props = f.get("properties") or {}
+                    cc = str(props.get("countrycode") or "").upper()
+                    if cc and cc != "IN":
+                        continue
+                    parts = [
+                        props.get("name"),
+                        props.get("street"),
+                        props.get("locality") or props.get("district"),
+                        props.get("city") or props.get("county"),
+                        props.get("state"),
+                    ]
+                    dedup_parts: list[str] = []
+                    for part in parts:
+                        if part and str(part) not in dedup_parts:
+                            dedup_parts.append(str(part))
+                    pincode = str(props.get("postcode") or "")
+                    disp = ", ".join(dedup_parts) or query
+                    if pincode and pincode not in disp:
+                        disp = f"{disp} - {pincode}"
+                    landmark = str(props.get("locality") or props.get("district") or props.get("street") or "")
+                    candidates.append(
+                        {
+                            "display_name": disp,
+                            "address": disp,
+                            "landmark": landmark,
+                            "pincode": pincode,
+                            "latitude": lat_v,
+                            "longitude": lng_v,
+                        }
+                    )
+    except Exception:
+        candidates = []
+
+    # 2. Fallback to OpenStreetMap Nominatim if Photon returned no results
+    if not candidates:
+        params = {
+            "q": search_q,
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "limit": 6,
+            "countrycodes": "in",
+            "viewbox": "78.25,17.56,78.52,17.34",
+            "bounded": 0,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+                resp = await client.get("https://nominatim.openstreetmap.org/search", params=params)
+                if resp.status_code == 200:
+                    for item in resp.json():
+                        try:
+                            lat_v = float(item["lat"])
+                            lng_v = float(item["lon"])
+                        except Exception:
+                            continue
+                        addr = item.get("address") or {}
+                        pincode = str(addr.get("postcode") or "")
+                        landmark = str(
+                            addr.get("suburb")
+                            or addr.get("neighbourhood")
+                            or addr.get("road")
+                            or addr.get("city_district")
+                            or ""
+                        )
+                        candidates.append(
+                            {
+                                "display_name": item.get("display_name") or "",
+                                "address": item.get("display_name") or "",
+                                "landmark": landmark,
+                                "pincode": pincode,
+                                "latitude": lat_v,
+                                "longitude": lng_v,
+                            }
+                        )
+        except Exception:
+            pass
+
+    results = []
+    seen_names: set[str] = set()
+    with db_session() as conn:
+        for c in candidates:
+            key = c["display_name"].lower().strip()
+            if not key or key in seen_names:
+                continue
+            seen_names.add(key)
+            zone = check_delivery_zone(c["latitude"], c["longitude"], conn=conn)
+            results.append(
+                {
+                    **c,
+                    "distance_km": zone["distance_km"],
+                    "within_zone": zone["within_zone"],
+                    "message": zone["message"],
+                }
+            )
+    results.sort(key=lambda r: (0 if r["within_zone"] else 1, r["distance_km"]))
+    return {"results": results[:7], "kitchen": kitchen_info}
+
+
+@app.get("/api/maps/reverse")
+async def reverse_open_maps(lat: float, lng: float):
+    with db_session() as conn:
+        zone = check_delivery_zone(lat, lng, conn=conn)
+    display_name = ""
+    landmark = ""
+    pincode = ""
+    headers = {"User-Agent": "ThreeMonkeysCloudKitchen/1.0 (rarecafehyd@gmail.com)"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={"format": "jsonv2", "lat": lat, "lon": lng, "addressdetails": 1},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                display_name = str(data.get("display_name") or "")
+                addr = data.get("address") or {}
+                pincode = str(addr.get("postcode") or "")
+                parts = [
+                    addr.get("house_number"),
+                    addr.get("road"),
+                    addr.get("neighbourhood") or addr.get("suburb") or addr.get("village"),
+                    addr.get("city") or addr.get("town") or addr.get("county"),
+                ]
+                compact = ", ".join(str(p) for p in parts if p)
+                if compact:
+                    display_name = compact + (f" - {pincode}" if pincode and pincode not in compact else "")
+                landmark = str(addr.get("neighbourhood") or addr.get("suburb") or addr.get("road") or "")
+    except Exception:
+        pass
+
+    if not display_name:
+        display_name = f"Pinned Location ({lat:.5f}, {lng:.5f})"
+
+    return {
+        "latitude": lat,
+        "longitude": lng,
+        "address": display_name,
+        "landmark": landmark,
+        "pincode": pincode,
+        **zone,
+    }
 
 
 # ---------- Auth Endpoints ----------
@@ -539,6 +779,7 @@ def verify_otp(payload: VerifyOtpIn):
             if len(payload.address.strip()) < 2:
                 raise HTTPException(status_code=400, detail="Please enter your delivery address")
 
+            dist_km = require_delivery_zone(payload.latitude, payload.longitude, conn=conn)
             conn.execute("UPDATE otp_codes SET verified = 1 WHERE id = ?", (row["id"],))
             pref_cat = payload.preferred_category if payload.preferred_category in VALID_CATEGORIES else "veg"
             pref_nv = normalize_non_veg_type(pref_cat, payload.preferred_non_veg)
@@ -548,6 +789,9 @@ def verify_otp(payload: VerifyOtpIn):
                     """
                     UPDATE users
                     SET name = ?, address = ?, landmark = ?, pincode = ?,
+                        latitude = COALESCE(?, latitude),
+                        longitude = COALESCE(?, longitude),
+                        distance_km = COALESCE(?, distance_km),
                         preferred_category = ?, preferred_non_veg = ?
                     WHERE id = ?
                     """,
@@ -556,6 +800,9 @@ def verify_otp(payload: VerifyOtpIn):
                         payload.address.strip(),
                         payload.landmark.strip(),
                         payload.pincode.strip(),
+                        payload.latitude,
+                        payload.longitude,
+                        dist_km,
                         pref_cat,
                         pref_nv,
                         existing["id"],
@@ -566,9 +813,9 @@ def verify_otp(payload: VerifyOtpIn):
                 conn.execute(
                     """
                     INSERT INTO users (
-                        name, phone, address, landmark, pincode,
+                        name, phone, address, landmark, pincode, latitude, longitude, distance_km,
                         preferred_category, preferred_non_veg, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         payload.name.strip(),
@@ -576,6 +823,9 @@ def verify_otp(payload: VerifyOtpIn):
                         payload.address.strip(),
                         payload.landmark.strip(),
                         payload.pincode.strip(),
+                        payload.latitude,
+                        payload.longitude,
+                        dist_km,
                         pref_cat,
                         pref_nv,
                         now_iso,
@@ -605,6 +855,7 @@ def get_me(user: dict[str, Any] = Depends(require_user)):
 @app.put("/api/users/me")
 def update_me(payload: UpdateProfileIn, user: dict[str, Any] = Depends(require_user)):
     with db_session() as conn:
+        dist_km = require_delivery_zone(payload.latitude, payload.longitude, conn=conn)
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
         pref_cat = payload.preferred_category or row["preferred_category"]
         if pref_cat not in VALID_CATEGORIES:
@@ -615,6 +866,9 @@ def update_me(payload: UpdateProfileIn, user: dict[str, Any] = Depends(require_u
             """
             UPDATE users
             SET name = ?, address = ?, landmark = ?, pincode = ?,
+                latitude = COALESCE(?, latitude),
+                longitude = COALESCE(?, longitude),
+                distance_km = COALESCE(?, distance_km),
                 preferred_category = ?, preferred_non_veg = ?, dietary_notes = ?
             WHERE id = ?
             """,
@@ -623,6 +877,9 @@ def update_me(payload: UpdateProfileIn, user: dict[str, Any] = Depends(require_u
                 (payload.address or row["address"]).strip(),
                 payload.landmark if payload.landmark is not None else row["landmark"],
                 payload.pincode if payload.pincode is not None else row["pincode"],
+                payload.latitude,
+                payload.longitude,
+                dist_km,
                 pref_cat,
                 pref_nv,
                 payload.dietary_notes if payload.dietary_notes is not None else row["dietary_notes"],
@@ -742,11 +999,11 @@ def get_plans():
 
 
 def resolve_subscription_start_date(conn: Any, plan_type: str, start_date_str: str | None) -> date:
-    """Enforce 12:00 AM–10:00 AM same-day cutoff for Daily plans and validate upcoming dates."""
+    """Enforce 12:00 AM–10:00 AM same-day cutoff for all plans (Daily, Weekly, Monthly) and validate upcoming dates."""
     kitchen_now, _ = get_kitchen_now(conn)
     today_d = kitchen_now.date()
     is_before_10am = kitchen_now.hour < 10
-    min_daily_d = today_d if is_before_10am else (today_d + timedelta(days=1))
+    min_allowed_d = today_d if is_before_10am else (today_d + timedelta(days=1))
 
     if start_date_str and start_date_str.strip():
         try:
@@ -754,15 +1011,18 @@ def resolve_subscription_start_date(conn: Any, plan_type: str, start_date_str: s
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid start_date format (expected YYYY-MM-DD)") from exc
     else:
-        start_d = min_daily_d if plan_type == "daily" else today_d
+        start_d = min_allowed_d
 
     if start_d < today_d:
         raise HTTPException(status_code=400, detail="Start date cannot be in the past")
 
-    if plan_type == "daily" and start_d == today_d and not is_before_10am:
+    if start_d == today_d and not is_before_10am:
         raise HTTPException(
             status_code=400,
-            detail="Same-day Daily plan booking is open between 12:00 AM and 10:00 AM only. Today is closed for 1:00 PM delivery — please pick an upcoming date.",
+            detail=(
+                f"Same-day {plan_type.title()} plan booking is open between 12:00 AM and 10:00 AM only. "
+                "Today is closed for 1:00 PM delivery — please pick an upcoming date."
+            ),
         )
     return start_d
 
@@ -802,6 +1062,7 @@ def _activate_subscription_in_db(
         raise HTTPException(status_code=400, detail="Invalid meal slot")
 
     nv_type = normalize_non_veg_type(category, non_veg_type)
+    ensure_user_within_delivery_zone(conn, user_id)
     start_d = resolve_subscription_start_date(conn, plan_type, start_date_str)
 
     duration = PLAN_DURATION_DAYS[plan_type]
@@ -861,6 +1122,7 @@ def _activate_subscription_in_db(
 
 
 def _compute_addons_checkout(conn: Any, user_id: int, items: list[AddonOrderItemIn]) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
+    ensure_user_within_delivery_zone(conn, user_id)
     if not items:
         raise HTTPException(status_code=400, detail="Add at least one add-on item")
     sub = get_active_subscription_for_user(conn, user_id)
@@ -1119,6 +1381,7 @@ def create_razorpay_order(
         if payload.plan_type not in VALID_PLAN_TYPES or payload.category not in VALID_CATEGORIES:
             raise HTTPException(status_code=400, detail="Valid plan_type and category are required")
         with db_session() as conn:
+            ensure_user_within_delivery_zone(conn, user["id"])
             resolve_subscription_start_date(conn, payload.plan_type, payload.start_date)
             pricing = get_pricing_matrix(conn)
             amount_paise = int(round(compute_plan_price(payload.plan_type, payload.category, payload.meal_slot, pricing) * 100))
@@ -1925,6 +2188,69 @@ def admin_set_clock(payload: AdminClockSettingsIn):
         return {"window": window}
 
 
+def _recalculate_user_distances(conn: Any, kitchen_lat: float, kitchen_lng: float) -> None:
+    rows = conn.execute("SELECT id, latitude, longitude FROM users WHERE latitude IS NOT NULL AND longitude IS NOT NULL").fetchall()
+    for r in rows:
+        dist = round(haversine_km(kitchen_lat, kitchen_lng, float(r["latitude"]), float(r["longitude"])), 2)
+        conn.execute("UPDATE users SET distance_km = ? WHERE id = ?", (dist, r["id"]))
+
+
+@app.get("/api/admin/settings/delivery-zone", dependencies=[Depends(require_admin)])
+def admin_get_delivery_zone():
+    with db_session() as conn:
+        cfg = get_delivery_zone_config(conn)
+        total_pinned = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE latitude IS NOT NULL AND longitude IS NOT NULL"
+        ).fetchone()[0]
+        within_count = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE distance_km IS NOT NULL AND distance_km <= ?",
+            (cfg["max_radius_km"],),
+        ).fetchone()[0]
+        out_count = max(0, total_pinned - within_count)
+        return {
+            **cfg,
+            "stats": {
+                "pinned_users": total_pinned,
+                "within_zone_users": within_count,
+                "outside_zone_users": out_count,
+            },
+        }
+
+
+@app.put("/api/admin/settings/delivery-zone", dependencies=[Depends(require_admin)])
+def admin_update_delivery_zone(payload: AdminDeliveryZoneIn):
+    with db_session() as conn:
+        pairs = {
+            "kitchen_address": payload.kitchen_address.strip(),
+            "kitchen_lat": f"{payload.kitchen_lat:.6f}",
+            "kitchen_lng": f"{payload.kitchen_lng:.6f}",
+            "delivery_radius_km": f"{payload.delivery_radius_km:g}",
+            "delivery_restriction_enabled": "true" if payload.restriction_enabled else "false",
+        }
+        for k, v in pairs.items():
+            conn.execute("INSERT OR REPLACE INTO kitchen_settings (key, value) VALUES (?, ?)", (k, v))
+        _recalculate_user_distances(conn, payload.kitchen_lat, payload.kitchen_lng)
+        cfg = get_delivery_zone_config(conn)
+        return {"message": "Delivery zone & address restriction updated!", **cfg}
+
+
+@app.post("/api/admin/settings/delivery-zone/reset", dependencies=[Depends(require_admin)])
+def admin_reset_delivery_zone():
+    with db_session() as conn:
+        defaults = {
+            "kitchen_address": KITCHEN_ADDRESS,
+            "kitchen_lat": str(KITCHEN_LAT),
+            "kitchen_lng": str(KITCHEN_LNG),
+            "delivery_radius_km": str(DELIVERY_RADIUS_KM),
+            "delivery_restriction_enabled": "true",
+        }
+        for k, v in defaults.items():
+            conn.execute("INSERT OR REPLACE INTO kitchen_settings (key, value) VALUES (?, ?)", (k, v))
+        _recalculate_user_distances(conn, KITCHEN_LAT, KITCHEN_LNG)
+        cfg = get_delivery_zone_config(conn)
+        return {"message": "Reset to Madhapur Kitchen (6 km radius) default!", **cfg}
+
+
 # ---------- Built-In Multi-URL Web Admin Console (Sidebar Navigation) ----------
 
 @app.get("/", response_class=HTMLResponse)
@@ -2027,3 +2353,8 @@ def web_admin_addons():
 @app.get("/admin/banners", response_class=HTMLResponse)
 def web_admin_banners():
     return render_admin_page("banners")
+
+
+@app.get("/admin/delivery-zone", response_class=HTMLResponse)
+def web_admin_delivery_zone():
+    return render_admin_page("delivery_zone")

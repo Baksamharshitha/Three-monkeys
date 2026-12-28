@@ -49,6 +49,27 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _tabIndex = 0;
+  final List<int> _tabHistory = [];
+
+  void _switchTab(int idx) {
+    if (idx == _tabIndex) return;
+    setState(() {
+      if (_tabHistory.isEmpty || _tabHistory.last != _tabIndex) {
+        _tabHistory.add(_tabIndex);
+      }
+      _tabIndex = idx;
+    });
+  }
+
+  void _handleBackFromTab() {
+    setState(() {
+      if (_tabHistory.isNotEmpty) {
+        _tabIndex = _tabHistory.removeLast();
+      } else {
+        _tabIndex = 0;
+      }
+    });
+  }
 
   void _openAddonsFromTop() {
     Navigator.of(context).push(
@@ -59,10 +80,12 @@ class _MainShellState extends State<MainShell> {
             animation: widget.store,
             builder: (_, _) => AddonsScreen(
               store: widget.store,
-              onBack: () => Navigator.of(ctx).pop(),
+              onBack: () {
+                if (Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
+              },
               onGoToPlans: () {
-                Navigator.of(ctx).pop();
-                setState(() => _tabIndex = 1);
+                if (Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
+                _switchTab(1);
               },
             ),
           ),
@@ -76,49 +99,59 @@ class _MainShellState extends State<MainShell> {
     final pages = [
       HomeScreen(
         store: widget.store,
-        onGoToPlans: () => setState(() => _tabIndex = 1),
+        onGoToPlans: () => _switchTab(1),
         onGoToAddons: _openAddonsFromTop,
       ),
-      SubscriptionScreen(store: widget.store),
+      SubscriptionScreen(
+        store: widget.store,
+        onBack: _handleBackFromTab,
+      ),
       ProfileScreen(
         store: widget.store,
-        onGoToPlans: () => setState(() => _tabIndex = 1),
+        onGoToPlans: () => _switchTab(1),
+        onBack: _handleBackFromTab,
       ),
     ];
 
-    return Scaffold(
-      backgroundColor: AppColors.creamBg,
-      body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 260),
-        child: KeyedSubtree(
-          key: ValueKey(_tabIndex),
-          child: pages[_tabIndex],
-        ),
-      ),
-      // Compact Sleek Pill Bottom Navigation Bar (3 tabs: Special, Plans, Profile)
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Container(
-          height: 52,
-          margin: const EdgeInsets.fromLTRB(44, 2, 44, 10),
-          decoration: BoxDecoration(
-            color: AppColors.white,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: AppColors.border),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.navyDeep.withValues(alpha: 0.08),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
+    return PopScope(
+      canPop: _tabIndex == 0 && _tabHistory.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBackFromTab();
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.creamBg,
+        body: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 260),
+          child: KeyedSubtree(
+            key: ValueKey(_tabIndex),
+            child: pages[_tabIndex],
           ),
-          child: Row(
-            children: [
-              _navTab(0, Icons.restaurant_menu_rounded, Icons.restaurant_menu_outlined, 'Special'),
-              _navTab(1, Icons.menu_book_rounded, Icons.menu_book_outlined, 'Plans'),
-              _navTab(2, Icons.person_rounded, Icons.person_outline_rounded, 'Profile'),
-            ],
+        ),
+        // Compact Sleek Pill Bottom Navigation Bar (3 tabs: Special, Plans, Profile)
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Container(
+            height: 52,
+            margin: const EdgeInsets.fromLTRB(44, 2, 44, 10),
+            decoration: BoxDecoration(
+              color: AppColors.white,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: AppColors.border),
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.navyDeep.withValues(alpha: 0.08),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                _navTab(0, Icons.restaurant_menu_rounded, Icons.restaurant_menu_outlined, 'Special'),
+                _navTab(1, Icons.menu_book_rounded, Icons.menu_book_outlined, 'Plans'),
+                _navTab(2, Icons.person_rounded, Icons.person_outline_rounded, 'Profile'),
+              ],
+            ),
           ),
         ),
       ),
@@ -129,7 +162,7 @@ class _MainShellState extends State<MainShell> {
     final selected = _tabIndex == idx;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _tabIndex = idx),
+        onTap: () => _switchTab(idx),
         borderRadius: BorderRadius.circular(999),
         child: Tooltip(
           message: tooltip,

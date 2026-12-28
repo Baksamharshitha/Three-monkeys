@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:razorpay_flutter/razorpay_flutter.dart';
 
 import '../models/kitchen_models.dart';
 import '../services/kitchen_store.dart';
@@ -9,7 +10,8 @@ import '../widgets/food_serving_animations.dart';
 
 class SubscriptionScreen extends StatefulWidget {
   final KitchenStore store;
-  const SubscriptionScreen({super.key, required this.store});
+  final VoidCallback? onBack;
+  const SubscriptionScreen({super.key, required this.store, this.onBack});
 
   @override
   State<SubscriptionScreen> createState() => _SubscriptionScreenState();
@@ -22,6 +24,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   late String _nonVegType;
   DateTime? _startDate;
   bool _submitting = false;
+  Razorpay? _razorpay;
+  String? _pendingPlanType;
+  String? _pendingCategory;
+  String? _pendingNonVegType;
+  String? _pendingStartDate;
 
   DateTime get _todayOnly {
     final now = widget.store.currentKitchenTime;
@@ -29,11 +36,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   DateTime get _tomorrowOnly => _todayOnly.add(const Duration(days: 1));
+  DateTime get _dayAfterOnly => _todayOnly.add(const Duration(days: 2));
 
   bool get _canBookDailyToday => widget.store.currentKitchenTime.hour < 10;
 
   DateTime get _minAllowedDate =>
-      (_planType == 'daily' && !_canBookDailyToday) ? _tomorrowOnly : _todayOnly;
+      _canBookDailyToday ? _todayOnly : _tomorrowOnly;
 
   DateTime get _effectiveStartDate {
     final minD = _minAllowedDate;
@@ -45,7 +53,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   void _selectPlanTier(String planKey) {
     setState(() {
       _planType = planKey;
-      final minD = (planKey == 'daily' && !_canBookDailyToday) ? _tomorrowOnly : _todayOnly;
+      final minD = _minAllowedDate;
       if (_startDate == null || _startDate!.isBefore(minD)) {
         _startDate = minD;
       }
@@ -74,6 +82,83 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     _category = widget.store.selectedCategory;
     _nonVegType = widget.store.selectedNonVegType;
     if (_nonVegType == 'none') _nonVegType = 'chicken';
+    try {
+      _razorpay = Razorpay()
+        ..on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleRazorpaySuccess)
+        ..on(Razorpay.EVENT_PAYMENT_ERROR, _handleRazorpayError)
+        ..on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _razorpay?.clear();
+    super.dispose();
+  }
+
+  Future<void> _handleRazorpaySuccess(PaymentSuccessResponse response) async {
+    final plan = _pendingPlanType;
+    final cat = _pendingCategory;
+    final nv = _pendingNonVegType ?? 'none';
+    final startIso = _pendingStartDate;
+    if (plan == null || cat == null || startIso == null) {
+      if (mounted) setState(() => _submitting = false);
+      return;
+    }
+    try {
+      await widget.store.verifyRazorpayPayment(
+        orderId: response.orderId ?? '',
+        paymentId: response.paymentId ?? '',
+        signature: response.signature ?? '',
+        orderType: 'subscription',
+        planType: plan,
+        category: cat,
+        nonVegType: nv,
+        mealSlot: 'lunch',
+        startDate: startIso,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Payment verified! Subscription active starting $startIso (1:00 PM).'),
+            backgroundColor: AppColors.royalBlue,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: AppColors.nonVegRed,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  void _handleRazorpayError(PaymentFailureResponse response) {
+    if (!mounted) return;
+    setState(() => _submitting = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(response.message ?? 'Payment cancelled or failed.'),
+        backgroundColor: AppColors.nonVegRed,
+      ),
+    );
+  }
+
+  void _handleExternalWallet(ExternalWalletResponse response) {
+    if (!mounted) return;
+    setState(() => _submitting = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('External wallet selected: ${response.walletName ?? ''}'),
+        backgroundColor: AppColors.royalBlue,
+      ),
+    );
   }
 
   Future<void> _openPaymentSheet() async {
@@ -88,14 +173,25 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       return;
     }
 
+    try {
+      widget.store.ensureUserInZoneOrThrow();
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.nonVegRed,
+        ),
+      );
+      return;
+    }
+
     final chosenStartDate = _effectiveStartDate;
     final chosenStartIso = DateFormat('yyyy-MM-dd').format(chosenStartDate);
-    if (chosenPlan == 'daily' &&
-        chosenStartIso == DateFormat('yyyy-MM-dd').format(_todayOnly) &&
+    if (chosenStartIso == DateFormat('yyyy-MM-dd').format(_todayOnly) &&
         !_canBookDailyToday) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Today is closed after 10:00 AM for Daily Plan. Please select an upcoming date.'),
+          content: Text('Today is closed after 10:00 AM for all plans. Please select an upcoming date.'),
           backgroundColor: AppColors.nonVegRed,
         ),
       );
@@ -103,149 +199,149 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
 
     final price = widget.store.computePlanPrice(chosenPlan, _category, 'lunch');
-    String method = 'UPI';
-
-    final confirmed = await showModalBottomSheet<String>(
+    final proceed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: const EdgeInsets.fromLTRB(22, 16, 22, 30),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: AppColors.border,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Confirm Plan Membership',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.navyDeep,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${chosenPlan.toUpperCase()} \u2022 ${categoryLabel(_category)}${(_category == 'non_veg' || _category == 'gym_non_veg') ? ' (${nonVegLabel(_nonVegType)})' : ''} \u2022 $chosenStartIso \u2022 1:00 PM Lunch',
-                style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(15),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(22, 16, 22, 30),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 42,
+                height: 4,
                 decoration: BoxDecoration(
-                  color: AppColors.creamBg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Total Payable', style: TextStyle(fontWeight: FontWeight.w500)),
-                    Text(
-                      '\u20B9${price.toInt()}',
-                      style: const TextStyle(
-                        fontSize: 23,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.royalBlue,
-                      ),
-                    ),
-                  ],
+                  color: AppColors.border,
+                  borderRadius: BorderRadius.circular(4),
                 ),
               ),
-              const SizedBox(height: 16),
-              const Text(
-                'Select Payment Method',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Confirm Plan Membership',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: AppColors.navyDeep,
               ),
-              const SizedBox(height: 8),
-              ...['UPI', 'Card', 'Wallet'].map((m) {
-                final sel = method == m;
-                return InkWell(
-                  onTap: () => setModalState(() => method = m),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 9),
-                    child: Row(
-                      children: [
-                        Icon(
-                          sel ? Icons.radio_button_checked : Icons.radio_button_off,
-                          color: sel ? AppColors.royalBlue : AppColors.textSecondary,
-                        ),
-                        const SizedBox(width: 12),
-                        Text(
-                          m == 'UPI'
-                              ? 'UPI (GPay / PhonePe / Paytm)'
-                              : (m == 'Card' ? 'Credit / Debit Card' : 'Three Monkeys Wallet'),
-                          style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
-                        ),
-                      ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${chosenPlan.toUpperCase()} \u2022 ${categoryLabel(_category)}${(_category == 'non_veg' || _category == 'gym_non_veg') ? ' (${nonVegLabel(_nonVegType)})' : ''} \u2022 $chosenStartIso \u2022 1:00 PM Lunch',
+              style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(
+                color: AppColors.creamBg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Total Payable', style: TextStyle(fontWeight: FontWeight.w500)),
+                  Text(
+                    '\u20B9${price.toInt()}',
+                    style: const TextStyle(
+                      fontSize: 23,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.royalBlue,
                     ),
                   ),
-                );
-              }),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.royalBlue,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.skyLight,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.verified_user_outlined, size: 17, color: AppColors.royalBlue),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Secured by Razorpay Checkout (UPI, Cards, Wallets & Netbanking)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppColors.navyDeep),
+                    ),
                   ),
-                  onPressed: () => Navigator.pop(ctx, method),
-                  child: Text(
-                    'Pay \u20B9${price.toInt()} & Activate Plan',
-                    style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 15),
-                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.royalBlue,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(
+                  'Pay \u20B9${price.toInt()} with Razorpay',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
 
-    if (confirmed == null) return;
+    if (proceed != true) return;
     setState(() => _submitting = true);
     try {
-      await widget.store.subscribe(
+      final nv = (_category == 'non_veg' || _category == 'gym_non_veg') ? _nonVegType : 'none';
+      _pendingPlanType = chosenPlan;
+      _pendingCategory = _category;
+      _pendingNonVegType = nv;
+      _pendingStartDate = chosenStartIso;
+
+      final order = await widget.store.createRazorpayOrder(
+        orderType: 'subscription',
         planType: chosenPlan,
         category: _category,
-        nonVegType: _nonVegType,
+        nonVegType: nv,
         mealSlot: 'lunch',
         startDate: chosenStartIso,
-        paymentMethod: confirmed,
       );
+
+      final u = widget.store.user;
+      _razorpay?.open({
+        'key': order['key_id'],
+        'amount': order['amount'],
+        'currency': order['currency'] ?? 'INR',
+        'name': 'Three Monkeys Cloud Kitchen',
+        'description': '${categoryLabel(_category)} • ${chosenPlan.toUpperCase()} ($chosenStartIso)',
+        'order_id': order['order_id'],
+        'prefill': {
+          'name': u?.name ?? '',
+          'contact': u?.phone ?? '',
+        },
+        'theme': {'color': '#0B4394'},
+      });
+    } catch (e) {
       if (mounted) {
+        setState(() => _submitting = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Subscription activated starting $chosenStartIso! Meal arrives by 1:00 PM.'),
-            backgroundColor: AppColors.royalBlue,
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: AppColors.nonVegRed,
           ),
         );
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: AppColors.nonVegRed),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _submitting = false);
     }
   }
 
@@ -268,6 +364,25 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              if (widget.onBack != null) ...[
+                GestureDetector(
+                  onTap: widget.onBack,
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    margin: const EdgeInsets.only(right: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      color: Colors.white,
+                      size: 16,
+                    ),
+                  ),
+                ),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -489,8 +604,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   color: AppColors.white,
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: selectedPlan == 'daily' ? AppColors.royalBlue : AppColors.border,
-                    width: selectedPlan == 'daily' ? 1.5 : 1,
+                    color: selectedPlan != null ? AppColors.royalBlue : AppColors.border,
+                    width: selectedPlan != null ? 1.5 : 1,
                   ),
                 ),
                 child: Column(
@@ -498,12 +613,10 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   children: [
                     Row(
                       children: [
-                        Expanded(
+                        const Expanded(
                           child: Text(
-                            selectedPlan == 'daily'
-                                ? 'Select Meal Date (Daily Trial)'
-                                : 'Plan Start Date',
-                            style: const TextStyle(
+                            'Select Plan Start Date',
+                            style: TextStyle(
                               fontWeight: FontWeight.w600,
                               fontSize: 14.5,
                               color: AppColors.navyDeep,
@@ -533,11 +646,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      selectedPlan == 'daily'
-                          ? (_canBookDailyToday
-                              ? 'Booking between 12:00 AM and 10:00 AM — select Today or an upcoming date.'
-                              : 'Today is closed after 10:00 AM for 1:00 PM lunch. Select Tomorrow or an upcoming date.')
-                          : 'Meals begin on the selected date at 1:00 PM.',
+                      _canBookDailyToday
+                          ? 'Booking between 12:00 AM and 10:00 AM — select Today or an upcoming date.'
+                          : 'Today is closed after 10:00 AM for 1:00 PM lunch across Daily, Weekly & Monthly plans. Select Tomorrow or an upcoming date.',
                       style: const TextStyle(
                         fontSize: 12,
                         color: AppColors.textSecondary,
@@ -557,7 +668,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                                   ? Colors.white
                                   : AppColors.royalBlue,
                               side: BorderSide(
-                                color: (selectedPlan == 'daily' && !_canBookDailyToday)
+                                color: !_canBookDailyToday
                                     ? AppColors.border
                                     : AppColors.royalBlue,
                               ),
@@ -566,11 +677,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                                 borderRadius: BorderRadius.circular(999),
                               ),
                             ),
-                            onPressed: (selectedPlan == 'daily' && !_canBookDailyToday)
+                            onPressed: !_canBookDailyToday
                                 ? null
                                 : () => setState(() => _startDate = _todayOnly),
                             child: Text(
-                              (selectedPlan == 'daily' && !_canBookDailyToday)
+                              !_canBookDailyToday
                                   ? 'Today Closed'
                                   : 'Today',
                               style: const TextStyle(fontSize: 12),
@@ -599,19 +710,42 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: _effectiveStartDate == _dayAfterOnly
+                                  ? AppColors.royalBlue
+                                  : AppColors.white,
+                              foregroundColor: _effectiveStartDate == _dayAfterOnly
+                                  ? Colors.white
+                                  : AppColors.royalBlue,
+                              side: const BorderSide(color: AppColors.royalBlue),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: () => setState(() => _startDate = _dayAfterOnly),
+                            child: Text(
+                              DateFormat('dd MMM').format(_dayAfterOnly),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
                           child: FilledButton.icon(
                             style: FilledButton.styleFrom(
                               backgroundColor: AppColors.royalBlue,
-                              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(999),
                               ),
                             ),
                             onPressed: _pickPlanStartDate,
-                            icon: const Icon(Icons.date_range_rounded, size: 15),
+                            icon: const Icon(Icons.date_range_rounded, size: 14),
                             label: Text(
                               DateFormat('dd MMM').format(_effectiveStartDate),
-                              style: const TextStyle(fontSize: 12),
+                              style: const TextStyle(fontSize: 11.5),
                             ),
                           ),
                         ),
@@ -622,6 +756,64 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               ),
 
               const SizedBox(height: 12),
+              if (price != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [AppColors.navyDeep, AppColors.royalBlue],
+                    ),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'ORDER SUMMARY',
+                        style: TextStyle(
+                          color: Color(0xFFFDE68A),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${selectedPlan!.toUpperCase()} • ${categoryLabel(_category)}${isNv ? ' (${nonVegLabel(_nonVegType)})' : ''}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '₹${price.toInt()}',
+                            style: const TextStyle(
+                              color: Color(0xFFFDE68A),
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Starts ${DateFormat('yyyy-MM-dd').format(_effectiveStartDate)} • 1:00 PM • Secured by Razorpay',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.82),
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(

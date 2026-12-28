@@ -4,19 +4,32 @@ import json as _json
 import os
 
 
+from backend.database import db_session
+from backend.logic import get_delivery_zone_config
+
+
 def render_customer_web(page_mode: str = "landing", category: str = "veg") -> str:
     allowed_modes = {"landing", "login", "menu", "detail", "plans", "addons", "profile"}
     mode_safe = page_mode if page_mode in allowed_modes else "landing"
     cat_safe = category if category in {"veg", "gym_veg", "non_veg", "gym_non_veg"} else "veg"
     rzp_script_url = _html.escape(os.getenv("RAZORPAY_CHECKOUT_SCRIPT_URL", "https://checkout.razorpay.com/v1/checkout.js").strip(), quote=True)
+    with db_session() as conn:
+        zone_cfg = get_delivery_zone_config(conn)
     public_env_cfg = {
         "wsPath": os.getenv("WS_NOTIFICATIONS_PATH", "/ws/notifications").strip() or "/ws/notifications",
         "supportEmail": os.getenv("BRAND_SUPPORT_EMAIL", "support@threemonkeys.kitchen").strip(),
-        "instagramUrl": os.getenv("SOCIAL_INSTAGRAM_URL", "https://instagram.com").strip(),
-        "facebookUrl": os.getenv("SOCIAL_FACEBOOK_URL", "https://facebook.com").strip(),
+        "instagramUrl": os.getenv("SOCIAL_INSTAGRAM_URL", "https://www.instagram.com/3monkeyscloudkitchen?cnvx=eWdqNzFvczA4M2Uw").strip(),
+        "facebookUrl": os.getenv("SOCIAL_FACEBOOK_URL", "https://www.facebook.com/share/1EPpEQRgS2/").strip(),
         "youtubeUrl": os.getenv("SOCIAL_YOUTUBE_URL", "https://youtube.com").strip(),
         "razorpayMode": os.getenv("RAZORPAY_MODE", "test").strip().lower(),
         "paymentMethods": [m.strip().lower() for m in os.getenv("PAYMENT_METHODS_ENABLED", "upi,card,netbanking,wallet").split(",") if m.strip()],
+        "kitchen": {
+            "address": zone_cfg["kitchen_address"],
+            "lat": zone_cfg["kitchen_lat"],
+            "lng": zone_cfg["kitchen_lng"],
+            "radiusKm": zone_cfg["max_radius_km"],
+            "restrictionEnabled": zone_cfg["restriction_enabled"],
+        },
     }
     html = """<!doctype html>
 <html lang="en">
@@ -27,6 +40,8 @@ def render_customer_web(page_mode: str = "landing", category: str = "veg") -> st
   <link rel="icon" href="/admin/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="__RZP_SCRIPT_URL__"></script>
   <style>
     :root {
@@ -1168,6 +1183,76 @@ def render_customer_web(page_mode: str = "landing", category: str = "veg") -> st
       z-index: 150;
       display: none;
     }
+    .modal-dialog.map-modal-wide { max-width: 760px; }
+    .map-search-row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+    .map-search-row .field { margin-bottom: 0; flex: 1; min-width: 210px; }
+    .osm-map-canvas {
+      width: 100%;
+      height: 330px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      background: #E8F0FE;
+    }
+    .map-suggest-list {
+      max-height: 148px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      margin-bottom: 10px;
+      background: var(--white);
+    }
+    .map-suggest-item {
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      background: transparent;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .map-suggest-item:last-child { border-bottom: none; }
+    .map-suggest-item:hover { background: var(--sky); }
+    .zone-banner-ok {
+      background: var(--veg-bg);
+      color: var(--veg);
+      border: 1px solid rgba(21, 128, 61, 0.25);
+      border-radius: 14px;
+      padding: 11px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-top: 12px;
+    }
+    .zone-banner-warn {
+      background: var(--nv-bg);
+      color: var(--nv);
+      border: 1px solid rgba(217, 83, 56, 0.35);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-top: 12px;
+      line-height: 1.45;
+    }
+    .map-pick-btn {
+      width: 100%;
+      margin-bottom: 10px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: var(--sky);
+      color: var(--royal);
+      border: 1px dashed var(--royal);
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .map-pick-btn:hover { background: #dbe8fd; }
 
     @media (max-width: 960px) {
       .site-footer-grid, .login-shell, .split-layout, .split-equal, .detail-bento-grid, .plans-tier-grid, .plans-checkout-grid, .profile-atelier-layout { grid-template-columns: 1fr; }
@@ -1265,6 +1350,14 @@ const state = {
   authPhone: '',
   authName: '',
   authAddr: '',
+  authLand: '',
+  authPin: '',
+  authLat: null,
+  authLng: null,
+  authDistKm: null,
+  profileLat: null,
+  profileLng: null,
+  profileDistKm: null,
   authOtp: '',
   authDemoOtp: '',
   authErr: '',
@@ -1308,11 +1401,280 @@ function dishImg(cat, nv) {
   return cat === 'gym_non_veg' ? '/web/assets/gym_non_veg.jpg' : '/web/assets/non_veg_thali.jpg';
 }
 
-function openModal(html) {
-  document.getElementById('modal_dialog').innerHTML = `<button class="modal-close" onclick="closeModal()">✕</button>` + html;
+function openModal(html, wide = false) {
+  const dlg = document.getElementById('modal_dialog');
+  dlg.classList.toggle('map-modal-wide', Boolean(wide));
+  dlg.innerHTML = `<button class="modal-close" onclick="closeModal()">✕</button>` + html;
   document.getElementById('modal_backdrop').classList.add('open');
 }
-function closeModal() { document.getElementById('modal_backdrop').classList.remove('open'); }
+function closeModal() {
+  document.getElementById('modal_dialog').classList.remove('map-modal-wide');
+  document.getElementById('modal_backdrop').classList.remove('open');
+}
+
+const KITCHEN_CFG = (PUBLIC_ENV_CONFIG && PUBLIC_ENV_CONFIG.kitchen) || {
+  address: 'C9XQ+M89, Jai Hind Gandhi Rd, VIP Hills, Jaihind Enclave, Madhapur, Hyderabad, Telangana 500081',
+  lat: 17.454162,
+  lng: 78.388359,
+  radiusKm: 6.0,
+};
+
+function calcDistanceKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const toRad = d => d * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const _mapPicker = {
+  target: 'profile',
+  map: null,
+  marker: null,
+  lat: KITCHEN_CFG.lat,
+  lng: KITCHEN_CFG.lng,
+  address: '',
+  landmark: '',
+  pincode: '',
+  distanceKm: 0,
+  withinZone: true,
+  message: '',
+  results: [],
+};
+
+function _updateMapPickerUI() {
+  const box = document.getElementById('map_zone_feedback');
+  const btn = document.getElementById('map_confirm_btn');
+  const addrPrev = document.getElementById('map_selected_addr');
+  if (addrPrev) addrPrev.textContent = _mapPicker.address || 'Tap anywhere on OpenStreetMap to select your delivery point';
+  if (box) {
+    box.className = _mapPicker.withinZone ? 'zone-banner-ok' : 'zone-banner-warn';
+    box.innerHTML = _mapPicker.withinZone
+      ? `✓ Within ${KITCHEN_CFG.radiusKm} km delivery zone (${_mapPicker.distanceKm.toFixed(2)} km from Madhapur kitchen)`
+      : `🚫 <b>We're coming soon to your place!</b> Currently we deliver only within ${KITCHEN_CFG.radiusKm} km of our Madhapur kitchen (selected location is <b>${_mapPicker.distanceKm.toFixed(2)} km</b> away).`;
+  }
+  if (btn) {
+    btn.disabled = !_mapPicker.withinZone;
+    btn.textContent = _mapPicker.withinZone
+      ? 'Confirm Delivery Location (' + _mapPicker.distanceKm.toFixed(2) + ' km)'
+      : 'Coming Soon to Your Place (> 6 km)';
+  }
+}
+
+async function _selectMapPoint(lat, lng, preset) {
+  _mapPicker.lat = Number(lat);
+  _mapPicker.lng = Number(lng);
+  _mapPicker.distanceKm = calcDistanceKm(KITCHEN_CFG.lat, KITCHEN_CFG.lng, _mapPicker.lat, _mapPicker.lng);
+  _mapPicker.withinZone = _mapPicker.distanceKm <= KITCHEN_CFG.radiusKm;
+  if (_mapPicker.marker) _mapPicker.marker.setLatLng([_mapPicker.lat, _mapPicker.lng]);
+  if (_mapPicker.map) _mapPicker.map.panTo([_mapPicker.lat, _mapPicker.lng]);
+  if (preset && preset.address) {
+    _mapPicker.address = preset.address;
+    _mapPicker.landmark = preset.landmark || '';
+    _mapPicker.pincode = preset.pincode || '';
+    _updateMapPickerUI();
+    return;
+  }
+  _mapPicker.address = 'Resolving street address...';
+  _updateMapPickerUI();
+  try {
+    const rev = await api('/api/maps/reverse?lat=' + encodeURIComponent(_mapPicker.lat) + '&lng=' + encodeURIComponent(_mapPicker.lng));
+    _mapPicker.address = rev.address || _mapPicker.address;
+    _mapPicker.landmark = rev.landmark || '';
+    _mapPicker.pincode = rev.pincode || '';
+    if (typeof rev.distance_km === 'number') _mapPicker.distanceKm = rev.distance_km;
+    if (typeof rev.within_zone === 'boolean') _mapPicker.withinZone = rev.within_zone;
+  } catch (_) {
+    _mapPicker.address = `Pinned Location (${_mapPicker.lat.toFixed(5)}, ${_mapPicker.lng.toFixed(5)})`;
+  }
+  _updateMapPickerUI();
+}
+
+let _mapSearchTimer = null;
+function debouncedMapSearch(raw) {
+  clearTimeout(_mapSearchTimer);
+  const q = (raw || '').trim();
+  const listEl = document.getElementById('map_suggest_list');
+  if (q.length < 2) {
+    if (listEl) listEl.style.display = 'none';
+    return;
+  }
+  _mapSearchTimer = setTimeout(() => searchMapPlaces(true), 300);
+}
+
+async function searchMapPlaces(silent = false) {
+  const inp = document.getElementById('map_search_inp');
+  const q = (inp ? inp.value : '').trim();
+  const listEl = document.getElementById('map_suggest_list');
+  if (q.length < 2) {
+    if (!silent) showToast('Enter at least 2 characters to search OpenStreetMap.', true);
+    if (listEl) listEl.style.display = 'none';
+    return;
+  }
+  if (listEl) {
+    listEl.style.display = 'block';
+    listEl.innerHTML = '<div style="padding:10px 12px;font-size:12.5px;color:var(--muted)">Searching OpenStreetMap...</div>';
+  }
+  try {
+    const res = await api('/api/maps/search?q=' + encodeURIComponent(q));
+    _mapPicker.results = res.results || [];
+    if (!listEl) return;
+    if (!_mapPicker.results.length) {
+      listEl.innerHTML = '<div style="padding:10px 12px;font-size:12.5px;color:var(--muted)">No matching places found. Tap directly on the map below.</div>';
+      return;
+    }
+    listEl.innerHTML = _mapPicker.results.map((r, idx) => `
+      <button type="button" class="map-suggest-item" onclick="pickSearchSuggestion(${idx})">
+        <span style="flex:1;color:var(--navy);font-weight:500">${esc(r.display_name)}</span>
+        <span class="badge ${r.within_zone ? 'blue' : ''}" style="${r.within_zone ? '' : 'background:var(--nv-bg);color:var(--nv)'}">
+          ${r.within_zone ? r.distance_km + ' km' : r.distance_km + ' km • Coming Soon'}
+        </span>
+      </button>
+    `).join('');
+  } catch (e) {
+    if (listEl) listEl.innerHTML = '<div style="padding:10px 12px;font-size:12.5px;color:var(--nv)">Search unavailable. Tap directly on the map.</div>';
+  }
+}
+
+function pickSearchSuggestion(idx) {
+  const item = _mapPicker.results[idx];
+  if (!item) return;
+  const listEl = document.getElementById('map_suggest_list');
+  if (listEl) listEl.style.display = 'none';
+  if (_mapPicker.map) _mapPicker.map.setView([item.latitude, item.longitude], 15);
+  _selectMapPoint(item.latitude, item.longitude, item);
+}
+
+function useBrowserGpsOnMap() {
+  if (!navigator.geolocation) { showToast('Geolocation is not supported by your browser.', true); return; }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      if (_mapPicker.map) _mapPicker.map.setView([lat, lng], 15);
+      _selectMapPoint(lat, lng);
+    },
+    () => showToast('Unable to read GPS location. Please search or tap on the map.', true),
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+}
+
+function confirmMapSelection() {
+  if (!_mapPicker.withinZone) {
+    showToast("We're coming soon to your place! Please choose an address within 6 km.", true);
+    return;
+  }
+  if (_mapPicker.target === 'auth') {
+    state.authAddr = _mapPicker.address;
+    state.authLand = _mapPicker.landmark;
+    state.authPin = _mapPicker.pincode;
+    state.authLat = _mapPicker.lat;
+    state.authLng = _mapPicker.lng;
+    state.authDistKm = _mapPicker.distanceKm;
+    state.authErr = '';
+    closeModal();
+    render();
+    showToast('Delivery location pinned (' + _mapPicker.distanceKm.toFixed(2) + ' km from Madhapur)');
+  } else {
+    state.profileLat = _mapPicker.lat;
+    state.profileLng = _mapPicker.lng;
+    state.profileDistKm = _mapPicker.distanceKm;
+    const addrEl = document.getElementById('p_addr');
+    const landEl = document.getElementById('p_land');
+    const pinEl = document.getElementById('p_pin');
+    const pillEl = document.getElementById('profile_zone_pill');
+    if (addrEl) addrEl.value = _mapPicker.address;
+    if (landEl && _mapPicker.landmark) landEl.value = _mapPicker.landmark;
+    if (pinEl && _mapPicker.pincode) pinEl.value = _mapPicker.pincode;
+    if (pillEl) {
+      pillEl.className = 'zone-banner-ok';
+      pillEl.innerHTML = `✓ Verified within ${KITCHEN_CFG.radiusKm} km zone (${_mapPicker.distanceKm.toFixed(2)} km from Madhapur kitchen)`;
+    }
+    closeModal();
+    showToast('Location selected! Click "Save Address & Preferences" to update.');
+  }
+}
+
+function openMapPicker(target) {
+  _mapPicker.target = target;
+  const initLat = target === 'auth'
+    ? (state.authLat ?? KITCHEN_CFG.lat)
+    : (state.profileLat ?? (state.user && state.user.latitude) ?? KITCHEN_CFG.lat);
+  const initLng = target === 'auth'
+    ? (state.authLng ?? KITCHEN_CFG.lng)
+    : (state.profileLng ?? (state.user && state.user.longitude) ?? KITCHEN_CFG.lng);
+  _mapPicker.lat = Number(initLat);
+  _mapPicker.lng = Number(initLng);
+  _mapPicker.address = target === 'auth'
+    ? (state.authAddr || KITCHEN_CFG.address)
+    : ((document.getElementById('p_addr')?.value || (state.user && state.user.address)) || KITCHEN_CFG.address);
+
+  openModal(`
+    <h3 style="margin:0 0 4px;color:var(--navy);font-weight:700">Select Delivery Location (OpenStreetMap)</h3>
+    <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted)">
+      Kitchen: <b>${esc(KITCHEN_CFG.address)}</b> • Delivery within <b>${KITCHEN_CFG.radiusKm} km radius</b> only.
+    </p>
+    <div class="map-search-row">
+      <input id="map_search_inp" class="field" autocomplete="off" placeholder="Type area, street or landmark in Hyderabad..." oninput="debouncedMapSearch(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();searchMapPlaces();}" />
+      <button type="button" class="btn-royal" style="padding:10px 16px;font-size:13px" onclick="searchMapPlaces()">Search</button>
+      <button type="button" class="btn-outline-blue" style="padding:10px 14px;font-size:12.5px;border-radius:12px" onclick="useBrowserGpsOnMap()">📍 My GPS</button>
+    </div>
+    <div id="map_suggest_list" class="map-suggest-list" style="display:none"></div>
+    <div id="osm_map_canvas" class="osm-map-canvas"></div>
+    <div style="margin-top:10px;font-size:12.5px;color:var(--navy)">
+      <b>Selected Pin:</b> <span id="map_selected_addr">${esc(_mapPicker.address)}</span>
+    </div>
+    <div id="map_zone_feedback" class="zone-banner-ok"></div>
+    <div style="display:flex;gap:10px;margin-top:14px;justify-content:flex-end;flex-wrap:wrap">
+      <button type="button" class="btn-outline-blue" style="border-radius:999px;padding:10px 18px" onclick="closeModal()">Cancel</button>
+      <button type="button" id="map_confirm_btn" class="btn-royal" style="padding:10px 20px" onclick="confirmMapSelection()">Confirm Delivery Location</button>
+    </div>
+  `, true);
+
+  setTimeout(() => {
+    const el = document.getElementById('osm_map_canvas');
+    if (!el || typeof window.L === 'undefined') {
+      if (el) el.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted)">OpenStreetMap library loading failed. Please check internet connection.</div>';
+      return;
+    }
+    const map = L.map('osm_map_canvas').setView([_mapPicker.lat, _mapPicker.lng], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+    L.circle([KITCHEN_CFG.lat, KITCHEN_CFG.lng], {
+      radius: KITCHEN_CFG.radiusKm * 1000,
+      color: '#0B4394',
+      fillColor: '#1D63DC',
+      fillOpacity: 0.10,
+      weight: 2,
+    }).addTo(map);
+    L.circleMarker([KITCHEN_CFG.lat, KITCHEN_CFG.lng], {
+      radius: 8,
+      color: '#FFFFFF',
+      weight: 2,
+      fillColor: '#EC6A23',
+      fillOpacity: 1,
+    }).addTo(map).bindPopup('<b>Three Monkeys Cloud Kitchen</b><br/>Madhapur (6 km hub)');
+
+    const marker = L.marker([_mapPicker.lat, _mapPicker.lng], { draggable: true }).addTo(map);
+    marker.on('dragend', () => {
+      const p = marker.getLatLng();
+      _selectMapPoint(p.lat, p.lng);
+    });
+    map.on('click', (ev) => {
+      _selectMapPoint(ev.latlng.lat, ev.latlng.lng);
+    });
+    _mapPicker.map = map;
+    _mapPicker.marker = marker;
+    _selectMapPoint(_mapPicker.lat, _mapPicker.lng, {
+      address: _mapPicker.address,
+      landmark: target === 'auth' ? state.authLand : (state.user && state.user.landmark) || '',
+      pincode: target === 'auth' ? state.authPin : (state.user && state.user.pincode) || '',
+    });
+  }, 60);
+}
 
 function fmtSec(sec) {
   const h = Math.floor(sec / 3600);
@@ -1534,7 +1896,17 @@ function renderLoginPage() {
             <form onsubmit="handleVerifyAuth(event)">
               ${isReg ? `
                 <input id="auth_name" class="field" placeholder="Full Name" value="${esc(state.authName)}" oninput="state.authName=this.value" required />
-                <input id="auth_addr" class="field" placeholder="Delivery Address" value="${esc(state.authAddr)}" oninput="state.authAddr=this.value" required />
+                <button type="button" class="map-pick-btn" onclick="openMapPicker('auth')">
+                  <span>🗺️ Select Delivery Location on OpenStreetMap (6 km Madhapur)</span>
+                </button>
+                ${state.authLat != null ? `
+                  <div class="${state.authDistKm <= KITCHEN_CFG.radiusKm ? 'zone-banner-ok' : 'zone-banner-warn'}" style="margin:0 0 10px">
+                    ${state.authDistKm <= KITCHEN_CFG.radiusKm
+                      ? `✓ Pinned ${state.authDistKm.toFixed(2)} km from Madhapur kitchen`
+                      : `🚫 We're coming soon to your place! (${state.authDistKm.toFixed(2)} km > 6 km)`}
+                  </div>
+                ` : ''}
+                <input id="auth_addr" class="field" placeholder="Delivery Address (or pick on OpenStreetMap above)" value="${esc(state.authAddr)}" oninput="state.authAddr=this.value" required />
               ` : ''}
               <input id="auth_phone" class="field" type="tel" placeholder="Enter Mobile Number" value="${esc(state.authPhone)}" oninput="state.authPhone=this.value" required />
               <button type="button" class="btn-outline-blue" style="width:100%;border-radius:14px;margin-bottom:10px" ${state.authBusy ? 'disabled' : ''} onclick="handleRequestOtp()">Request OTP</button>
@@ -1604,6 +1976,11 @@ async function handleVerifyAuth(ev) {
       render();
       return;
     }
+    if (state.authLat != null && state.authLng != null && calcDistanceKm(KITCHEN_CFG.lat, KITCHEN_CFG.lng, state.authLat, state.authLng) > KITCHEN_CFG.radiusKm) {
+      state.authErr = "We're coming soon to your place! Delivery is currently limited to 6 km around Madhapur.";
+      render();
+      return;
+    }
   }
   if (state.authOtp.length < 4) {
     state.authErr = 'Please enter the 6-digit OTP.';
@@ -1620,6 +1997,10 @@ async function handleVerifyAuth(ev) {
         name: state.authName,
         phone: state.authPhone,
         address: state.authAddr,
+        landmark: state.authLand || '',
+        pincode: state.authPin || '',
+        latitude: state.authLat,
+        longitude: state.authLng,
         otp: state.authOtp,
         mode: state.authMode,
         preferred_category: 'veg',
@@ -1764,8 +2145,8 @@ function renderSiteLegalFooter() {
             <h3>Follow Us</h3>
             <p>Stay connected for seasonal menus, chef specials, and daily kitchen updates.</p>
             <div class="follow-links">
-              <a class="follow-pill" href="${esc(PUBLIC_ENV_CONFIG.instagramUrl || 'https://instagram.com')}" target="_blank" rel="noopener">📸 Instagram • @threemonkeyskitchen</a>
-              <a class="follow-pill" href="${esc(PUBLIC_ENV_CONFIG.facebookUrl || 'https://facebook.com')}" target="_blank" rel="noopener">📘 Facebook • Three Monkeys Kitchen</a>
+              <a class="follow-pill" href="${esc(PUBLIC_ENV_CONFIG.instagramUrl || 'https://www.instagram.com/3monkeyscloudkitchen?cnvx=eWdqNzFvczA4M2Uw')}" target="_blank" rel="noopener">📸 Instagram • @3monkeyscloudkitchen</a>
+              <a class="follow-pill" href="${esc(PUBLIC_ENV_CONFIG.facebookUrl || 'https://www.facebook.com/share/1EPpEQRgS2/')}" target="_blank" rel="noopener">📘 Facebook • Three Monkeys Cloud Kitchen</a>
               <a class="follow-pill" href="${esc(PUBLIC_ENV_CONFIG.youtubeUrl || 'https://youtube.com')}" target="_blank" rel="noopener">▶️ YouTube • Heritage Recipes</a>
               <a class="follow-pill" href="mailto:${esc(PUBLIC_ENV_CONFIG.supportEmail || 'support@threemonkeys.kitchen')}">✉️ ${esc(PUBLIC_ENV_CONFIG.supportEmail || 'support@threemonkeys.kitchen')}</a>
             </div>
@@ -1773,9 +2154,9 @@ function renderSiteLegalFooter() {
         </div>
 
         <div class="copyright-bar">
-          <div style="display:flex;align-items:center;gap:10px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <img src="/admin/logo.png" alt="Logo" style="width:28px;height:28px;border-radius:8px;background:var(--login-cream)" />
-            <span><b>Three Monkeys Cloud Kitchen</b> • Ancient recipes in modern hands</span>
+            <span><b>Three Monkeys Cloud Kitchen</b> • ${esc(KITCHEN_CFG.address)} (6 km Delivery Zone)</span>
           </div>
           <div>©2026 Navyara Media. All rights reserved.</div>
         </div>
@@ -2067,20 +2448,15 @@ function getDailyBookingInfo() {
 function selectPlanTier(planKey) {
   state.selectedPlan = planKey;
   const info = getDailyBookingInfo();
-  if (planKey === 'daily') {
-    if (!state.planStartDate || state.planStartDate < info.minDailyDate) {
-      state.planStartDate = info.minDailyDate;
-    }
-  } else if (!state.planStartDate || state.planStartDate < info.todayIso) {
-    state.planStartDate = info.todayIso;
+  if (!state.planStartDate || state.planStartDate < info.minDailyDate) {
+    state.planStartDate = info.minDailyDate;
   }
   render();
 }
 function renderPlansPage() {
   const sub = state.activeSub;
   const dInfo = getDailyBookingInfo();
-  const isDailySel = state.selectedPlan === 'daily';
-  const minAllowedDate = isDailySel ? dInfo.minDailyDate : dInfo.todayIso;
+  const minAllowedDate = dInfo.minDailyDate;
   const effectiveStartDate = (state.planStartDate && state.planStartDate >= minAllowedDate) ? state.planStartDate : minAllowedDate;
   const pMatrix = state.pricing[state.planCat] || { daily: 149, weekly: 949, monthly: 3499 };
   const isNv = state.planCat === 'non_veg' || state.planCat === 'gym_non_veg';
@@ -2227,22 +2603,20 @@ function renderPlansPage() {
             <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
                 <div style="font-weight:600;font-size:14px;color:var(--navy)">
-                  ${isDailySel ? 'Select Meal Date (Daily Trial)' : 'Plan Start Date'}
+                  Select Plan Start Date
                 </div>
                 <span class="badge ${dInfo.canBookToday ? 'veg' : 'nv'}">
                   ${dInfo.canBookToday ? 'Same-Day Open (12 AM – 10 AM)' : 'Today Closed After 10 AM'}
                 </span>
               </div>
               <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted);line-height:1.5">
-                ${isDailySel
-                  ? (dInfo.canBookToday
-                      ? 'Ordering between 12:00 AM and 10:00 AM — choose Today or any upcoming date for 1:00 PM lunch.'
-                      : 'Present date (' + dInfo.todayIso + ') is blocked after 10:00 AM for 1:00 PM lunch. Please choose an upcoming date.')
-                  : 'Choose when your meals start (Today or upcoming date).'}
+                ${dInfo.canBookToday
+                  ? 'Ordering between 12:00 AM and 10:00 AM — choose Today or any upcoming date for 1:00 PM lunch.'
+                  : 'Present date (' + dInfo.todayIso + ') is blocked after 10:00 AM for 1:00 PM lunch across Daily, Weekly & Monthly plans. Please choose an upcoming date.'}
               </p>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-                <button type="button" class="${effectiveStartDate === dInfo.todayIso ? 'btn-royal' : 'btn-outline-blue'}" style="padding:7px 14px;font-size:12px" ${(isDailySel && !dInfo.canBookToday) ? 'disabled' : ''} onclick="state.planStartDate='${dInfo.todayIso}';render()">
-                  ${(isDailySel && !dInfo.canBookToday) ? 'Today (Closed >10 AM)' : 'Today (' + dInfo.todayIso + ')'}
+                <button type="button" class="${effectiveStartDate === dInfo.todayIso ? 'btn-royal' : 'btn-outline-blue'}" style="padding:7px 14px;font-size:12px" ${!dInfo.canBookToday ? 'disabled' : ''} onclick="state.planStartDate='${dInfo.todayIso}';render()">
+                  ${!dInfo.canBookToday ? 'Today (Closed >10 AM)' : 'Today (' + dInfo.todayIso + ')'}
                 </button>
                 <button type="button" class="${effectiveStartDate === dInfo.tomorrowIso ? 'btn-royal' : 'btn-outline-blue'}" style="padding:7px 14px;font-size:12px" onclick="state.planStartDate='${dInfo.tomorrowIso}';render()">
                   Tomorrow (${dInfo.tomorrowIso})
@@ -2274,7 +2648,7 @@ function renderPlansPage() {
               <b>${esc(CAT_LABEL[state.planCat])}${isNv ? ' • ' + esc(NV_LABEL[state.planNv]) : ''}</b>
             </div>
             <div class="vault-row">
-              <span style="color:rgba(255,255,255,0.75)">${isDailySel ? 'Meal Date' : 'Starts On'}</span>
+              <span style="color:rgba(255,255,255,0.75)">${state.selectedPlan === 'daily' ? 'Meal Date' : 'Starts On'}</span>
               <b style="color:#FDE68A">${esc(effectiveStartDate)} • 1:00 PM</b>
             </div>
             <div class="vault-row" style="border-bottom:none;padding:14px 0 16px;font-size:18px">
@@ -2639,6 +3013,16 @@ function renderProfilePage() {
                 <span class="badge blue">1:00 PM Drop</span>
               </div>
               <div style="padding:22px">
+                <button type="button" class="map-pick-btn" onclick="openMapPicker('profile')">
+                  <span>🗺️ Pick / Change Address on OpenStreetMap (6 km Radius)</span>
+                </button>
+                <div id="profile_zone_pill" class="${(u.distance_km != null && u.distance_km > KITCHEN_CFG.radiusKm) ? 'zone-banner-warn' : 'zone-banner-ok'}" style="margin:0 0 14px">
+                  ${u.distance_km != null
+                    ? (u.distance_km <= KITCHEN_CFG.radiusKm
+                        ? `✓ Within ${KITCHEN_CFG.radiusKm} km zone (${Number(u.distance_km).toFixed(2)} km from Madhapur kitchen)`
+                        : `🚫 We're coming soon to your place! (${Number(u.distance_km).toFixed(2)} km > 6 km)`)
+                    : `📍 Kitchen Hub: Madhapur (${KITCHEN_CFG.radiusKm} km delivery radius)`}
+                </div>
                 <form onsubmit="saveProfile(event)">
                   <label class="field-lbl">Full Name</label>
                   <input id="p_name" class="field" placeholder="Full Name" value="${esc(u.name || '')}" required />
@@ -2829,11 +3213,10 @@ async function openRazorpayCheckout(orderPayload, verifyPayload, description, on
 async function subscribeFromWeb() {
   if (!state.selectedPlan) { showToast('Please select a Daily, Weekly, or Monthly plan first.'); return; }
   const dInfo = getDailyBookingInfo();
-  const isDaily = state.selectedPlan === 'daily';
-  const minDate = isDaily ? dInfo.minDailyDate : dInfo.todayIso;
+  const minDate = dInfo.minDailyDate;
   const startDate = (state.planStartDate && state.planStartDate >= minDate) ? state.planStartDate : minDate;
-  if (isDaily && startDate === dInfo.todayIso && !dInfo.canBookToday) {
-    showToast('Today is closed after 10:00 AM for Daily Plan. Please select an upcoming date.', true);
+  if (startDate === dInfo.todayIso && !dInfo.canBookToday) {
+    showToast('Today is closed after 10:00 AM for all plans. Please select an upcoming date.', true);
     return;
   }
   const nv = (state.planCat === 'non_veg' || state.planCat === 'gym_non_veg') ? state.planNv : 'none';
@@ -2904,6 +3287,12 @@ async function holdSelectedCustomDate() {
 
 async function saveProfile(ev) {
   ev.preventDefault();
+  const lat = state.profileLat ?? (state.user && state.user.latitude) ?? null;
+  const lng = state.profileLng ?? (state.user && state.user.longitude) ?? null;
+  if (lat != null && lng != null && calcDistanceKm(KITCHEN_CFG.lat, KITCHEN_CFG.lng, lat, lng) > KITCHEN_CFG.radiusKm) {
+    showToast("We're coming soon to your place! Currently we deliver within 6 km of Madhapur.", true);
+    return;
+  }
   try {
     const res = await api('/api/users/me', {
       method: 'PUT',
@@ -2912,10 +3301,15 @@ async function saveProfile(ev) {
         address: document.getElementById('p_addr').value,
         landmark: document.getElementById('p_land').value,
         pincode: document.getElementById('p_pin').value,
+        latitude: lat,
+        longitude: lng,
         dietary_notes: document.getElementById('p_notes').value,
       }),
     });
     state.user = res.user;
+    state.profileLat = res.user.latitude ?? null;
+    state.profileLng = res.user.longitude ?? null;
+    state.profileDistKm = res.user.distance_km ?? null;
     showToast('Delivery address updated!');
     render();
   } catch (e) { showToast(e.message, true); }

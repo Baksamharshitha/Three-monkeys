@@ -1,6 +1,12 @@
 from datetime import date, datetime, time, timedelta
+import math
 import sqlite3
 from typing import Any
+
+KITCHEN_ADDRESS = "C9XQ+M89, Jai Hind Gandhi Rd, VIP Hills, Jaihind Enclave, Madhapur, Hyderabad, Telangana 500081"
+KITCHEN_LAT = 17.454162
+KITCHEN_LNG = 78.388359
+DELIVERY_RADIUS_KM = 6.0
 
 VALID_CATEGORIES = ("veg", "non_veg", "gym_veg", "gym_non_veg")
 NON_VEG_CATEGORIES = ("non_veg", "gym_non_veg")
@@ -183,6 +189,88 @@ def build_subscription_calendar(sub: sqlite3.Row, holds: list[str], today_d: dat
         "remaining_meals": max(0, int(sub["duration_days"]) - delivered_count),
         "today_is_held": today_d.isoformat() in hold_set,
         "calendar_days": days_list,
+    }
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in kilometers between two WGS84 coordinates."""
+    r = 6371.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def get_delivery_zone_config(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    """Load delivery hub coordinates and radius from kitchen_settings with Madhapur defaults."""
+    if conn is None:
+        return {
+            "kitchen_address": KITCHEN_ADDRESS,
+            "kitchen_lat": KITCHEN_LAT,
+            "kitchen_lng": KITCHEN_LNG,
+            "max_radius_km": DELIVERY_RADIUS_KM,
+            "restriction_enabled": True,
+        }
+    addr = get_setting(conn, "kitchen_address", KITCHEN_ADDRESS).strip() or KITCHEN_ADDRESS
+    try:
+        k_lat = float(get_setting(conn, "kitchen_lat", str(KITCHEN_LAT)))
+    except ValueError:
+        k_lat = KITCHEN_LAT
+    try:
+        k_lng = float(get_setting(conn, "kitchen_lng", str(KITCHEN_LNG)))
+    except ValueError:
+        k_lng = KITCHEN_LNG
+    try:
+        radius_km = max(0.5, float(get_setting(conn, "delivery_radius_km", str(DELIVERY_RADIUS_KM))))
+    except ValueError:
+        radius_km = DELIVERY_RADIUS_KM
+    enabled = get_setting(conn, "delivery_restriction_enabled", "true").strip().lower() == "true"
+    return {
+        "kitchen_address": addr,
+        "kitchen_lat": k_lat,
+        "kitchen_lng": k_lng,
+        "max_radius_km": radius_km,
+        "restriction_enabled": enabled,
+    }
+
+
+def check_delivery_zone(
+    latitude: float | None,
+    longitude: float | None,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Validate whether coordinates fall within the configured delivery radius."""
+    cfg = get_delivery_zone_config(conn)
+    radius_km = cfg["max_radius_km"]
+    enabled = cfg["restriction_enabled"]
+
+    if latitude is None or longitude is None:
+        return {
+            **cfg,
+            "has_coordinates": False,
+            "distance_km": None,
+            "within_zone": True,
+            "message": f"Delivering within {radius_km:g} km of {cfg['kitchen_address']}.",
+        }
+    dist = round(haversine_km(cfg["kitchen_lat"], cfg["kitchen_lng"], float(latitude), float(longitude)), 2)
+    within = (not enabled) or (dist <= radius_km)
+    if not enabled:
+        msg = f"Distance restriction paused ({dist:.2f} km from kitchen)."
+    elif within:
+        msg = f"Within {radius_km:g} km delivery zone ({dist:.2f} km from Three Monkeys kitchen)."
+    else:
+        msg = (
+            f"We're coming soon to your place! Currently we deliver only within "
+            f"{radius_km:g} km of our kitchen (selected location is {dist:.2f} km away)."
+        )
+    return {
+        **cfg,
+        "has_coordinates": True,
+        "distance_km": dist,
+        "within_zone": within,
+        "message": msg,
     }
 
 

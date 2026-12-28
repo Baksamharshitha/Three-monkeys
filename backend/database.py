@@ -52,6 +52,9 @@ def init_db() -> None:
                 address TEXT NOT NULL,
                 landmark TEXT DEFAULT '',
                 pincode TEXT DEFAULT '',
+                latitude REAL DEFAULT NULL,
+                longitude REAL DEFAULT NULL,
+                distance_km REAL DEFAULT NULL,
                 preferred_category TEXT DEFAULT 'veg',
                 preferred_non_veg TEXT DEFAULT 'chicken',
                 dietary_notes TEXT DEFAULT '',
@@ -221,6 +224,14 @@ def init_db() -> None:
         if "image_url" not in addon_cols:
             conn.execute("ALTER TABLE addons ADD COLUMN image_url TEXT NOT NULL DEFAULT ''")
 
+        user_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+        if "latitude" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN latitude REAL DEFAULT NULL")
+        if "longitude" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN longitude REAL DEFAULT NULL")
+        if "distance_km" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN distance_km REAL DEFAULT NULL")
+
         # Seed default subscription pricing if empty
         from backend.logic import BASE_PLAN_PRICING
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -243,6 +254,11 @@ def init_db() -> None:
             "admin_username": os.getenv("ADMIN_USERNAME", "admin"),
             "admin_password": os.getenv("ADMIN_PASSWORD", "admin@123"),
             "kitchen_open_status": "Live Kitchen • Accepting Orders",
+            "kitchen_address": "C9XQ+M89, Jai Hind Gandhi Rd, VIP Hills, Jaihind Enclave, Madhapur, Hyderabad, Telangana 500081",
+            "kitchen_lat": "17.454162",
+            "kitchen_lng": "78.388359",
+            "delivery_radius_km": "6.0",
+            "delivery_restriction_enabled": "true",
         }
         for k, v in defaults.items():
             conn.execute(
@@ -499,15 +515,18 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
     if existing_users == 0:
         conn.execute(
             """
-            INSERT INTO users (name, phone, address, landmark, pincode, preferred_category, preferred_non_veg, dietary_notes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO users (name, phone, address, landmark, pincode, latitude, longitude, distance_km, preferred_category, preferred_non_veg, dietary_notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "Aarav Sharma",
                 "+919876543210",
-                "Flat 402, Palm Grove Residency, Indiranagar",
-                "Near 100ft Road Metro",
-                "560038",
+                "Flat 402, VIP Hills, Jaihind Enclave, Madhapur, Hyderabad",
+                "Near Jai Hind Gandhi Rd",
+                "500081",
+                17.454162,
+                78.388359,
+                0.0,
                 "gym_non_veg",
                 "chicken",
                 "Less oil, extra spicy",
