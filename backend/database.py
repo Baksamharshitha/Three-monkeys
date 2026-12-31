@@ -329,7 +329,7 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
                 "Light dinner digestives with roasted cumin",
                 "veg", now_str,
             ),
-            # NON-VEG: CHICKEN, FISH, EGGS
+            # NON-VEG: CHICKEN & EGGS
             (
                 today_str, "non_veg", "chicken", "lunch",
                 "Pepper-Roast Chicken & Malabar Curry Meal",
@@ -344,21 +344,6 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
                 720, 42, 68, 24,
                 "Farm-fresh antibiotic-free chicken breast & thigh cuts",
                 "non_veg_chicken", now_str,
-            ),
-            (
-                today_str, "non_veg", "fish", "lunch",
-                "Coastal Fresh Catch Fish Curry Thali",
-                "Fresh sear fish simmered in roasted coconut & kokum masala with rice",
-                json.dumps([
-                    "Fresh Catch Seer Fish Curry (190g)",
-                    "Tawa Crispy Fish Fillet Bite",
-                    "Steamed Red Matta / Basmati Rice",
-                    "2 Soft Phulkas",
-                    "Kokum Rasam & Raw Mango Slaw",
-                ]),
-                670, 38, 64, 22,
-                "Morning dock catch • Cleaned & marinated with turmeric-lime",
-                "non_veg_fish", now_str,
             ),
             (
                 today_str, "non_veg", "eggs", "lunch",
@@ -391,7 +376,7 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
                 "Macro-weighed to ±5g accuracy • Low-sodium pink salt",
                 "gym_veg", now_str,
             ),
-            # GYM NON-VEG: CHICKEN, FISH, EGGS
+            # GYM NON-VEG: CHICKEN & EGGS
             (
                 today_str, "gym_non_veg", "chicken", "lunch",
                 "Lean Shred Grilled Chicken Macro Box",
@@ -405,20 +390,6 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
                 540, 62, 44, 11,
                 "Zero seed oils • Air-roasted for clean lean gains",
                 "gym_non_veg_chicken", now_str,
-            ),
-            (
-                today_str, "gym_non_veg", "fish", "lunch",
-                "Omega-3 Fresh Grilled Fish Macro Plate",
-                "54g Clean Protein • Herb-crusted fresh fillet with garlic greens & rice",
-                json.dumps([
-                    "220g Lemon-Herb Seared Fresh Fish Fillet",
-                    "140g Steamed Jasmine Brown Rice",
-                    "Steamed Green Beans, Broccoli & Cherry Tomatoes",
-                    "Caper-Dill Yogurt Sauce",
-                ]),
-                510, 54, 42, 13,
-                "Rich in EPA/DHA Omega-3s • Fresh morning catch",
-                "gym_non_veg_fish", now_str,
             ),
             (
                 today_str, "gym_non_veg", "eggs", "lunch",
@@ -451,7 +422,6 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
         seed_addons = [
             ("Grilled Chicken Boost (150g)", "Char-grilled peri-peri chicken breast extra portion", "High Protein", 1, "chicken", 119.0, 240, 38, "addon_chicken", 1),
             ("Farm Boiled Eggs (4 pcs)", "Cracked black pepper & pink salt free-range eggs", "Protein Add-on", 1, "eggs", 59.0, 280, 24, "addon_eggs", 1),
-            ("Fresh Fish Cutlet (120g)", "Pan-seared fresh catch fillet spiced with coastal herbs", "Fresh Catch", 1, "fish", 139.0, 210, 26, "addon_fish", 1),
             ("Tandoori Paneer Cubes (120g)", "Low-fat malai paneer grilled with bell peppers", "Veg Protein", 0, "none", 99.0, 220, 21, "addon_paneer", 1),
             ("Whey & Almond Cocoa Shake", "24g protein chilled almond milk recovery shake", "Gym Recovery", 0, "none", 129.0, 190, 24, "addon_shake", 1),
             ("Extra 2 Ghee Phulkas + Dal", "Warm whole-wheat phulkas brushed with A2 cow ghee", "Homestyle Extra", 0, "none", 49.0, 260, 8, "addon_roti", 1),
@@ -477,7 +447,7 @@ def seed_initial_data(conn: sqlite3.Connection) -> None:
             """,
             (
                 "Today's Three Monkeys Kitchen Menu is Live!",
-                "Fresh Veg Thalis, Chicken/Fresh Fish/Egg Specials & Macro-Tracked Gym Bowls are ready. Book add-ons before 11:00 AM!",
+                "Fresh Veg Thalis, Chicken & Egg Specials & Macro-Tracked Gym Bowls are ready. Book add-ons before 11:00 AM!",
                 now_str,
             ),
         )

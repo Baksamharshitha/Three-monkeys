@@ -36,7 +36,7 @@ def render_customer_web(page_mode: str = "landing", category: str = "veg") -> st
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Three Monkeys • Ancient Recipes in Modern Hands</title>
+  <title>Three Monkeys • The Bachelor Flavours</title>
   <link rel="icon" href="/admin/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -1138,6 +1138,60 @@ def render_customer_web(page_mode: str = "landing", category: str = "veg") -> st
       box-shadow: 0 28px 64px rgba(4, 18, 44, 0.36);
       position: relative;
     }
+    .modal-dialog.glass-modal {
+      background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(235, 243, 255, 0.80) 100%);
+      backdrop-filter: blur(26px) saturate(185%);
+      -webkit-backdrop-filter: blur(26px) saturate(185%);
+      border: 1.5px solid rgba(255, 255, 255, 0.94);
+      color: var(--navy);
+      box-shadow: 0 28px 72px rgba(6, 35, 79, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    .modal-dialog.glass-modal .modal-close {
+      background: rgba(6, 35, 79, 0.08);
+      color: var(--navy);
+      border: 1px solid rgba(6, 35, 79, 0.14);
+    }
+    .glass-notif-card {
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.62));
+      border: 1.2px solid rgba(255, 255, 255, 0.96);
+      border-radius: 20px;
+      padding: 15px 16px;
+      margin-bottom: 12px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 8px 22px rgba(6, 35, 79, 0.07);
+    }
+    .plan-date-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .plan-date-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      padding: 11px 13px;
+      border-radius: 15px;
+      border: 1.5px solid var(--border);
+      background: var(--white);
+      color: var(--navy);
+      text-align: left;
+      transition: all 0.16s ease;
+    }
+    .plan-date-card.active {
+      background: linear-gradient(135deg, var(--navy) 0%, var(--royal) 100%);
+      border-color: var(--royal);
+      color: #fff;
+      box-shadow: 0 10px 20px rgba(11, 67, 148, 0.22);
+    }
+    .plan-date-card:disabled {
+      background: #F1F5F9;
+      border-color: #E2E8F0;
+      color: #94A3B8;
+      cursor: not-allowed;
+    }
     .modal-close {
       position: absolute;
       right: 16px;
@@ -1289,7 +1343,7 @@ const PUBLIC_ENV_CONFIG = __PUBLIC_ENV_CONFIG__;
 const DISHES = [
   { key: 'veg', num: '01 / HERITAGE THALI', title: 'Pure Veg Daily', tag: 'PURE VEG', sub: 'Traditional homestyle south Indian thali', img: '/web/assets/veg_thali.jpg', nv: false },
   { key: 'gym_veg', num: '02 / PLANT PROTEIN', title: 'Gym Veg Bowl', tag: 'GYM VEG', sub: '52g protein grilled paneer & quinoa', img: '/web/assets/gym_veg.jpg', nv: false },
-  { key: 'non_veg', num: '03 / ROYAL NON-VEG', title: 'Non-Veg Daily', tag: 'NON-VEG', sub: 'Chicken, Fish or Eggs traditional meal', img: '/web/assets/non_veg_thali.jpg', nv: true },
+  { key: 'non_veg', num: '03 / ROYAL NON-VEG', title: 'Non-Veg Daily', tag: 'NON-VEG', sub: 'Chicken or Eggs traditional meal', img: '/web/assets/non_veg_thali.jpg', nv: true },
   { key: 'gym_non_veg', num: '04 / LEAN MACRO BOX', title: 'Gym Non-Veg', tag: 'GYM PRO', sub: '55g+ lean grilled protein macro box', img: '/web/assets/gym_non_veg.jpg', nv: true },
 ];
 
@@ -1406,14 +1460,17 @@ function dishImg(cat, nv) {
   return cat === 'gym_non_veg' ? '/web/assets/gym_non_veg.jpg' : '/web/assets/non_veg_thali.jpg';
 }
 
-function openModal(html, wide = false) {
+function openModal(html, wide = false, glass = false) {
   const dlg = document.getElementById('modal_dialog');
   dlg.classList.toggle('map-modal-wide', Boolean(wide));
+  dlg.classList.toggle('glass-modal', Boolean(glass));
   dlg.innerHTML = `<button class="modal-close" onclick="closeModal()">✕</button>` + html;
   document.getElementById('modal_backdrop').classList.add('open');
 }
 function closeModal() {
-  document.getElementById('modal_dialog').classList.remove('map-modal-wide');
+  const dlg = document.getElementById('modal_dialog');
+  dlg.classList.remove('map-modal-wide');
+  dlg.classList.remove('glass-modal');
   document.getElementById('modal_backdrop').classList.remove('open');
 }
 
@@ -1824,7 +1881,7 @@ function renderLandingPage() {
             <img src="/admin/logo.png" alt="Three Monkeys" />
             <div>
               <div class="landing-brand-name">THREE MONKEYS</div>
-              <div class="landing-brand-tag">Ancient recipes in modern hands</div>
+              <div class="landing-brand-tag">The Bachelor Flavours</div>
             </div>
           </div>
         </div>
@@ -1834,10 +1891,10 @@ function renderLandingPage() {
         <div class="container">
           <div class="landing-hero-center">
             <div class="landing-badge">🍽️ Fresh Morning Kitchen • 1:00 PM Lunch Delivery</div>
-            <h1 class="landing-h1">Ancient Recipes in Modern Hands</h1>
+            <h1 class="landing-h1">The Bachelor Flavours</h1>
             <div class="landing-accent"></div>
             <p class="landing-desc">
-              Authentic Pure Veg, traditional Non-Veg (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals
+              Authentic Pure Veg, traditional Non-Veg (Chicken &amp; Farm Eggs), and Macro-Tracked Gym meals
               crafted every morning with cold-pressed oils and delivered hot by 1:00 PM.
             </p>
             <div class="landing-cta-row">
@@ -1880,7 +1937,7 @@ function renderLoginPage() {
           <div class="login-left">
             <div class="login-left-logo">
               <img src="/web/assets/logo_hero_noborder.png" alt="Three Monkeys Cloud Kitchen" />
-              <div style="font-size:15px;font-weight:600;color:var(--navy)">Ancient Recipes in Modern Hands</div>
+              <div style="font-size:15px;font-weight:600;color:var(--navy)">The Bachelor Flavours</div>
             </div>
             <div style="margin-top:22px;font-size:13.5px;color:rgba(255,255,255,0.86);line-height:1.6">
               <div style="margin-bottom:8px">✓ Freshly cooked South Indian &amp; Macro Gym lunches every morning</div>
@@ -2066,7 +2123,7 @@ function renderNavbar() {
           <img src="/admin/logo.png" alt="Three Monkeys" />
           <div>
             <div class="brand-title">THREE MONKEYS</div>
-            <div class="brand-sub">Ancient recipes in modern hands</div>
+            <div class="brand-sub">The Bachelor Flavours</div>
           </div>
         </a>
 
@@ -2123,8 +2180,8 @@ function renderSiteLegalFooter() {
           <div>
             <h3>About Three Monkeys</h3>
             <p>
-              <b>Three Monkeys — Ancient recipes in modern hands.</b> Freshly prepared Pure Veg, traditional Non-Veg
-              (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals cooked every morning with zero preservatives.
+              <b>Three Monkeys — The Bachelor Flavours.</b> Freshly prepared Pure Veg, traditional Non-Veg
+              (Chicken &amp; Farm Eggs), and Macro-Tracked Gym meals cooked every morning with zero preservatives.
             </p>
             <h3 style="margin-top:18px">Help &amp; Support</h3>
             <ul>
@@ -2221,7 +2278,7 @@ function renderMenuPage() {
 
       <div class="container" style="padding-bottom:44px">
         ${state.activeSub ? `
-          <a href="/plans" class="active-plan-strip" style="margin-top:24px" onclick="return navRoute(event, '/plans', 'plans')">
+          <a href="/profile" class="active-plan-strip" style="margin-top:24px" onclick="return navRoute(event, '/profile', 'profile')">
             <div>
               <div style="font-weight:600;font-size:15.5px">
                 Active ${esc(state.activeSub.plan_type.toUpperCase())} Plan • ${esc(CAT_LABEL[state.activeSub.category] || state.activeSub.category)}
@@ -2230,7 +2287,7 @@ function renderMenuPage() {
                 ${esc(state.activeSub.start_date)} → ${esc(state.activeSub.effective_end_date)} • Arrives hot by 1:00 PM
               </div>
             </div>
-            <span style="background:var(--amber);color:var(--navy);padding:6px 14px;border-radius:999px;font-weight:600;font-size:12.5px">Manage Plan →</span>
+            <span style="background:var(--amber);color:var(--navy);padding:6px 14px;border-radius:999px;font-weight:600;font-size:12.5px">My Plans →</span>
           </a>
         ` : ''}
 
@@ -2342,9 +2399,9 @@ function renderDetailPage() {
 
           ${isNv ? `
             <div style="display:inline-flex;justify-content:center;gap:10px;flex-wrap:wrap;padding:6px;background:var(--white);border:1px solid var(--border);border-radius:999px;box-shadow:var(--shadow-sm)">
-              ${['chicken', 'fish', 'eggs'].map(nv => `
+              ${['chicken', 'eggs'].map(nv => `
                 <button class="detail-protein-pill ${state.selectedNv === nv ? 'active' : ''}" onclick="switchDetailProtein('${nv}')">
-                  ${nv === 'chicken' ? '🍗 Chicken' : nv === 'fish' ? '🐟 Fresh Fish' : '🥚 Farm Eggs'}
+                  ${nv === 'chicken' ? '🍗 Chicken' : '🥚 Farm Eggs'}
                 </button>
               `).join('')}
             </div>
@@ -2521,7 +2578,7 @@ function renderPlansPage() {
               ✦ THREE MONKEYS MEMBERSHIP STUDIO
             </span>
             <h1 class="serif">Curated Meal Plans</h1>
-            <p>Ancient recipes prepared every morning and delivered hot to your table strictly at 1:00 PM.</p>
+            <p>Bachelor flavours prepared every morning and delivered hot to your table strictly at 1:00 PM.</p>
           </div>
           <div style="font-size:13px;color:rgba(255,255,255,0.85)">
             Pause any Weekly or Monthly day before 8:00 AM (+1 day auto carry-forward)
@@ -2614,9 +2671,9 @@ function renderPlansPage() {
               <div style="margin-top:6px;padding-top:14px;border-top:1px solid var(--border)">
                 <div style="font-weight:600;font-size:14px;color:var(--navy);margin-bottom:10px">Select Non-Veg Protein Preference</div>
                 <div style="display:flex;gap:10px;flex-wrap:wrap">
-                  ${['chicken', 'fish', 'eggs'].map(nv => `
+                  ${['chicken', 'eggs'].map(nv => `
                     <button class="detail-protein-pill ${state.planNv === nv ? 'active' : ''}" onclick="state.planNv='${nv}';render()">
-                      ${nv === 'chicken' ? '🍗 Chicken' : nv === 'fish' ? '🐟 Fresh Fish' : '🥚 Farm Eggs'}
+                      ${nv === 'chicken' ? '🍗 Chicken' : '🥚 Farm Eggs'}
                     </button>
                   `).join('')}
                 </div>
@@ -2625,29 +2682,33 @@ function renderPlansPage() {
 
             <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-                <div style="font-weight:600;font-size:14px;color:var(--navy)">
+                <div style="font-weight:600;font-size:14.5px;color:var(--navy)">
                   Select Plan Start Date
                 </div>
                 <span class="badge ${dInfo.canBookToday ? 'veg' : 'nv'}">
                   ${dInfo.canBookToday ? 'Same-Day Open (12 AM – 10 AM)' : 'Today Closed After 10 AM'}
                 </span>
               </div>
-              <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted);line-height:1.5">
+              <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted);line-height:1.5">
                 ${dInfo.canBookToday
-                  ? 'Ordering between 12:00 AM and 10:00 AM — choose Today or any upcoming date for 1:00 PM lunch.'
-                  : 'Present date (' + dInfo.todayIso + ') is blocked after 10:00 AM for 1:00 PM lunch across Daily, Weekly & Monthly plans. Please choose an upcoming date.'}
+                  ? 'Ordering between 12:00 AM and 10:00 AM — tap Today or Tomorrow below for 1:00 PM lunch.'
+                  : 'Today (' + dInfo.todayIso + ') is closed after 10:00 AM for 1:00 PM lunch across Daily, Weekly & Monthly plans. Choose Tomorrow or any upcoming date.'}
               </p>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-                <button type="button" class="${effectiveStartDate === dInfo.todayIso ? 'btn-royal' : 'btn-outline-blue'}" style="padding:7px 14px;font-size:12px" ${!dInfo.canBookToday ? 'disabled' : ''} onclick="state.planStartDate='${dInfo.todayIso}';render()">
-                  ${!dInfo.canBookToday ? 'Today (Closed >10 AM)' : 'Today (' + dInfo.todayIso + ')'}
+              <div class="plan-date-grid">
+                <button type="button" class="plan-date-card ${effectiveStartDate === dInfo.todayIso ? 'active' : ''}" ${!dInfo.canBookToday ? 'disabled' : ''} onclick="state.planStartDate='${dInfo.todayIso}';render()">
+                  <span style="font-size:13.5px;font-weight:700">${!dInfo.canBookToday ? 'Today Closed' : 'Today'} ${effectiveStartDate === dInfo.todayIso ? '✓' : ''}</span>
+                  <span style="font-size:11.5px;opacity:0.86">${dInfo.todayIso}</span>
                 </button>
-                <button type="button" class="${effectiveStartDate === dInfo.tomorrowIso ? 'btn-royal' : 'btn-outline-blue'}" style="padding:7px 14px;font-size:12px" onclick="state.planStartDate='${dInfo.tomorrowIso}';render()">
-                  Tomorrow (${dInfo.tomorrowIso})
+                <button type="button" class="plan-date-card ${effectiveStartDate === dInfo.tomorrowIso ? 'active' : ''}" onclick="state.planStartDate='${dInfo.tomorrowIso}';render()">
+                  <span style="font-size:13.5px;font-weight:700">Tomorrow ${effectiveStartDate === dInfo.tomorrowIso ? '✓' : ''}</span>
+                  <span style="font-size:11.5px;opacity:0.86">${dInfo.tomorrowIso}</span>
                 </button>
-                <button type="button" class="${effectiveStartDate === dInfo.dayAfterIso ? 'btn-royal' : 'btn-outline-blue'}" style="padding:7px 14px;font-size:12px" onclick="state.planStartDate='${dInfo.dayAfterIso}';render()">
-                  ${dInfo.dayAfterIso}
+                <button type="button" class="plan-date-card ${effectiveStartDate === dInfo.dayAfterIso ? 'active' : ''}" onclick="state.planStartDate='${dInfo.dayAfterIso}';render()">
+                  <span style="font-size:13.5px;font-weight:700">Day After ${effectiveStartDate === dInfo.dayAfterIso ? '✓' : ''}</span>
+                  <span style="font-size:11.5px;opacity:0.86">${dInfo.dayAfterIso}</span>
                 </button>
               </div>
+              <label class="field-lbl" style="margin-bottom:5px">Or Pick Any Upcoming Start Date</label>
               <input id="plan_start_date_inp" type="date" class="field" style="margin-bottom:0" min="${minAllowedDate}" value="${esc(effectiveStartDate)}" onchange="state.planStartDate=this.value;render()" />
             </div>
 
@@ -2879,7 +2940,7 @@ function renderProfilePage() {
             <button class="rail-link-btn" onclick="openInfoModal('Help & Support',['Daily Lunch Delivery: Freshly cooked meals are delivered hot by 1:00 PM daily.','Hold Meal Rule: Weekly & Monthly members can hold a meal day before 8:00 AM (+1 day carry-forward).','Add-Ons Window: Extra sides & protein add-ons can be ordered daily between 8:00 AM and 11:00 AM.','Support Email: ' + (PUBLIC_ENV_CONFIG.supportEmail || 'support@threemonkeys.kitchen'),'Kitchen Hub: ' + KITCHEN_CFG.address + ' (' + KITCHEN_CFG.radiusKm + ' km delivery radius).'])">
               <span>💬 Help &amp; Support</span><span>→</span>
             </button>
-            <button class="rail-link-btn" onclick="openInfoModal('About Three Monkeys',['Three Monkeys — Ancient recipes in modern hands.','Freshly prepared Pure Veg, Non-Veg (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals cooked each morning with cold-pressed oils and zero preservatives.','Delivering across ' + KITCHEN_CFG.radiusKm + ' km around our Madhapur kitchen hub at 1:00 PM daily.','©2026 Navyara Media. All rights reserved.'])">
+            <button class="rail-link-btn" onclick="openInfoModal('About Three Monkeys',['Three Monkeys — The Bachelor Flavours.','Freshly prepared Pure Veg, Non-Veg (Chicken & Eggs), and Macro-Tracked Gym meals cooked each morning with cold-pressed oils and zero preservatives.','Delivering across ' + KITCHEN_CFG.radiusKm + ' km around our Madhapur kitchen hub at 1:00 PM daily.','©2026 Navyara Media. All rights reserved.'])">
               <span>🐒 About Three Monkeys</span><span>→</span>
             </button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
@@ -3489,19 +3550,26 @@ async function deleteSavedAddress(addrId) {
 function openNotificationsModal() {
   state.unreadNotifs = 0;
   openModal(`
-    <h3 style="margin:0 0 4px;color:var(--navy);font-weight:600">Kitchen Alerts &amp; Pushes</h3>
-    <p style="margin:0 0 14px;font-size:12.5px;color:var(--muted)">Tap Dismiss to remove any alert.</p>
-    ${state.notifications.length === 0 ? '<p style="text-align:center;color:var(--muted);padding:20px 0">No notifications right now</p>' : state.notifications.map(n => `
-      <div class="card" style="padding:13px 15px;margin-bottom:10px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <span class="badge blue" style="background:var(--royal);color:#fff">${esc((n.notif_type || 'ALERT').toUpperCase())}</span>
-          <button style="background:none;color:var(--nv);font-size:12px;font-weight:600" onclick="dismissNotif(${n.id})">Dismiss</button>
-        </div>
-        <div style="font-weight:600;font-size:14px;color:var(--navy)">${esc(n.title)}</div>
-        <div style="font-size:12.5px;color:var(--muted);margin-top:3px">${esc(n.body)}</div>
+    <div style="display:flex;align-items:center;gap:11px;margin-bottom:6px">
+      <div style="width:40px;height:40px;border-radius:13px;background:var(--sky);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:18px">🔔</div>
+      <div>
+        <h3 style="margin:0;color:var(--navy);font-weight:700;font-size:18px">Notifications</h3>
+        <p style="margin:2px 0 0;font-size:12px;color:var(--muted)">Kitchen alerts &amp; daily menu updates.</p>
       </div>
-    `).join('')}
-  `);
+    </div>
+    <div style="margin-top:14px">
+      ${state.notifications.length === 0 ? '<div class="glass-notif-card" style="text-align:center;color:var(--muted);padding:26px 14px">No notifications right now</div>' : state.notifications.map(n => `
+        <div class="glass-notif-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px">
+            <span class="badge blue" style="background:var(--sky);color:var(--royal)">${esc((n.notif_type || 'ALERT').toUpperCase())}</span>
+            <button style="background:var(--bg);border:1px solid var(--border);color:var(--muted);padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600" onclick="dismissNotif(${n.id})">Dismiss</button>
+          </div>
+          <div style="font-weight:700;font-size:14.5px;color:var(--navy)">${esc(n.title)}</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.45">${esc(n.body)}</div>
+        </div>
+      `).join('')}
+    </div>
+  `, false, true);
   render();
 }
 

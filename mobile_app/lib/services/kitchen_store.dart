@@ -92,7 +92,7 @@ class KitchenStore extends ChangeNotifier {
 
   // Home selection state
   String selectedCategory = 'veg'; // veg, non_veg, gym_veg, gym_non_veg
-  String selectedNonVegType = 'chicken'; // chicken, fish, eggs
+  String selectedNonVegType = 'chicken'; // chicken, eggs
   String selectedSlot = 'lunch'; // lunch
 
   List<DailyMenu> menus = [];
@@ -2226,21 +2226,6 @@ class KitchenStore extends ChangeNotifier {
         chefNote: 'Farm-fresh antibiotic-free chicken cuts',
       ),
       DailyMenu(
-        id: 3,
-        menuDate: today,
-        category: 'non_veg',
-        nonVegType: 'fish',
-        mealSlot: 'lunch',
-        title: 'Coastal Fresh Catch Fish Curry Thali',
-        subtitle: 'Fresh sear fish simmered in roasted coconut & kokum masala',
-        items: ['Fresh Catch Fish Curry (190g)', 'Crispy Tawa Fish Bite', 'Steamed Rice & 2 Phulkas', 'Raw Mango Slaw'],
-        calories: 670,
-        proteinG: 38,
-        carbsG: 64,
-        fatG: 22,
-        chefNote: 'Morning dock catch • Turmeric-lime marinated',
-      ),
-      DailyMenu(
         id: 4,
         menuDate: today,
         category: 'non_veg',
@@ -2286,21 +2271,6 @@ class KitchenStore extends ChangeNotifier {
         chefNote: 'Zero seed oils • Air-roasted for clean gains',
       ),
       DailyMenu(
-        id: 7,
-        menuDate: today,
-        category: 'gym_non_veg',
-        nonVegType: 'fish',
-        mealSlot: 'lunch',
-        title: 'Omega-3 Fresh Grilled Fish Macro Plate',
-        subtitle: '54g Clean Protein • Lemon-herb fresh fillet with garlic greens',
-        items: ['220g Seared Fresh Fish Fillet', '140g Jasmine Brown Rice', 'Green Beans & Broccoli', 'Caper Yogurt Dip'],
-        calories: 510,
-        proteinG: 54,
-        carbsG: 42,
-        fatG: 13,
-        chefNote: 'Rich in EPA/DHA Omega-3s • Morning fresh catch',
-      ),
-      DailyMenu(
         id: 8,
         menuDate: today,
         category: 'gym_non_veg',
@@ -2320,7 +2290,6 @@ class KitchenStore extends ChangeNotifier {
     addons = [
       AddonItem(id: 1, name: 'Grilled Chicken Boost (150g)', description: 'Char-grilled peri-peri chicken breast extra portion', categoryTag: 'High Protein', isNonVeg: true, nonVegType: 'chicken', price: 119, calories: 240, proteinG: 38, isAvailable: true),
       AddonItem(id: 2, name: 'Farm Boiled Eggs (4 pcs)', description: 'Cracked black pepper & pink salt free-range eggs', categoryTag: 'Protein Add-on', isNonVeg: true, nonVegType: 'eggs', price: 59, calories: 280, proteinG: 24, isAvailable: true),
-      AddonItem(id: 3, name: 'Fresh Fish Cutlet (120g)', description: 'Pan-seared fresh catch fillet spiced with coastal herbs', categoryTag: 'Fresh Catch', isNonVeg: true, nonVegType: 'fish', price: 139, calories: 210, proteinG: 26, isAvailable: true),
       AddonItem(id: 4, name: 'Tandoori Paneer Cubes (120g)', description: 'Low-fat malai paneer grilled with bell peppers', categoryTag: 'Veg Protein', isNonVeg: false, nonVegType: 'none', price: 99, calories: 220, proteinG: 21, isAvailable: true),
       AddonItem(id: 5, name: 'Whey & Almond Cocoa Shake', description: '24g protein chilled almond milk recovery shake', categoryTag: 'Gym Recovery', isNonVeg: false, nonVegType: 'none', price: 129, calories: 190, proteinG: 24, isAvailable: true),
       AddonItem(id: 6, name: 'Extra 2 Ghee Phulkas + Dal', description: 'Warm whole-wheat phulkas brushed with A2 cow ghee', categoryTag: 'Homestyle Extra', isNonVeg: false, nonVegType: 'none', price: 49, calories: 260, proteinG: 8, isAvailable: true),
@@ -2363,7 +2332,7 @@ class KitchenStore extends ChangeNotifier {
       KitchenNotification(
         id: 1,
         title: "Today's Three Monkeys Kitchen Menu is Live!",
-        body: 'Fresh Veg, Non-Veg (Chicken/Fresh Fish/Eggs) & Gym Macro Bowls are ready. Book add-ons before 11:00 AM!',
+        body: 'Fresh Veg, Non-Veg (Chicken & Eggs) & Gym Macro Bowls are ready. Book add-ons before 11:00 AM!',
         notifType: 'menu',
         category: 'all',
         createdAt: DateTime.now().toIso8601String(),

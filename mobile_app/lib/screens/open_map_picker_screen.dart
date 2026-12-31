@@ -161,6 +161,7 @@ class _OpenMapPickerScreenState extends State<OpenMapPickerScreen> {
     return Scaffold(
       backgroundColor: AppColors.creamBg,
       appBar: AppBar(
+        automaticallyImplyLeading: false,
         backgroundColor: AppColors.navyDeep,
         foregroundColor: Colors.white,
         title: Column(

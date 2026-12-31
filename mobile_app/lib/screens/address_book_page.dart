@@ -20,7 +20,9 @@ class _AddressBookPageState extends State<AddressBookPage> {
   @override
   void initState() {
     super.initState();
-    store.fetchSavedAddresses();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) store.fetchSavedAddresses();
+    });
   }
 
   Future<void> _showAddressEditorSheet(
@@ -273,18 +275,10 @@ class _AddressBookPageState extends State<AddressBookPage> {
           return Column(
             children: [
               CurvedBlueHeader(
-                padding: const EdgeInsets.fromLTRB(14, 12, 18, 30),
+                padding: const EdgeInsets.fromLTRB(22, 16, 18, 30),
                 curveDepthFactor: 0.78,
                 child: Row(
                   children: [
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(
-                        Icons.arrow_back_ios_new_rounded,
-                        color: AppColors.white,
-                        size: 20,
-                      ),
-                    ),
                     const Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

@@ -1148,7 +1148,7 @@ def get_today_menu(category: str | None = None, non_veg_type: str | None = None)
     today_str = date.today().isoformat()
     with db_session() as conn:
         now_dt, _ = get_kitchen_now(conn)
-        query = "SELECT * FROM daily_menus WHERE menu_date = ?"
+        query = "SELECT * FROM daily_menus WHERE menu_date = ? AND non_veg_type != 'fish'"
         params: list[Any] = [today_str]
         if category and category in VALID_CATEGORIES:
             query += " AND category = ?"
@@ -1184,7 +1184,7 @@ def get_menu_item_detail(category: str, non_veg_type: str | None = None):
         now_dt, _ = get_kitchen_now(conn)
         nv_resolved = normalize_non_veg_type(category, non_veg_type)
         rows = conn.execute(
-            "SELECT * FROM daily_menus WHERE menu_date = ? AND category = ? ORDER BY non_veg_type, meal_slot",
+            "SELECT * FROM daily_menus WHERE menu_date = ? AND category = ? AND non_veg_type != 'fish' ORDER BY non_veg_type, meal_slot",
             (today_str, category),
         ).fetchall()
         visible = []

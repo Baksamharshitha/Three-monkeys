@@ -259,25 +259,6 @@ class _AddonsScreenState extends State<AddonsScreen> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (widget.onBack != null) ...[
-                    GestureDetector(
-                      onTap: widget.onBack,
-                      child: Container(
-                        width: 36,
-                        height: 36,
-                        margin: const EdgeInsets.only(right: 10),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          color: Colors.white,
-                          size: 16,
-                        ),
-                      ),
-                    ),
-                  ],
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                     decoration: BoxDecoration(

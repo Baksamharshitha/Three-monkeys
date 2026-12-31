@@ -52,7 +52,7 @@ class AppColors {
 }
 
 class AppTheme {
-  static const String brandTagline = 'Ancient recipes in modern hands';
+  static const String brandTagline = 'The Bachelor Flavours';
 
   static ThemeData buildTheme() {
     final base = ThemeData(

@@ -429,25 +429,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   curveDepthFactor: 0.80,
                   child: Row(
                     children: [
-                      if (widget.onBack != null) ...[
-                        GestureDetector(
-                          onTap: widget.onBack,
-                          child: Container(
-                            width: 36,
-                            height: 36,
-                            margin: const EdgeInsets.only(right: 10),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.16),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.arrow_back_ios_new_rounded,
-                              color: Colors.white,
-                              size: 16,
-                            ),
-                          ),
-                        ),
-                      ],
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
@@ -1051,7 +1032,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         title: 'About Three Monkeys',
                         onTap: () => _showInfoSheet(context, 'About Three Monkeys', [
                           'Three Monkeys \u2014 ${AppTheme.brandTagline}.',
-                          'Freshly prepared Pure Veg, Non-Veg (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals cooked each morning with zero preservatives.',
+                          'Freshly prepared Pure Veg, Non-Veg (Chicken & Eggs), and Macro-Tracked Gym meals cooked each morning with zero preservatives.',
                         ]),
                       ),
                     ],

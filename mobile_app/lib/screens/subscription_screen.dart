@@ -364,25 +364,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (widget.onBack != null) ...[
-                GestureDetector(
-                  onTap: widget.onBack,
-                  child: Container(
-                    width: 36,
-                    height: 36,
-                    margin: const EdgeInsets.only(right: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.arrow_back_ios_new_rounded,
-                      color: Colors.white,
-                      size: 16,
-                    ),
-                  ),
-                ),
-              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -397,7 +378,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      'Fresh ancient recipes prepared every morning and delivered at 1:00 PM.',
+                      'Fresh bachelor flavours prepared every morning and delivered at 1:00 PM.',
                       style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.80),
                         fontSize: 12.5,
@@ -558,14 +539,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                 ),
                 const SizedBox(height: 8),
                 Row(
-                  children: ['chicken', 'fish', 'eggs'].map((nv) {
+                  children: ['chicken', 'eggs'].map((nv) {
                     final sel = _nonVegType == nv;
-                    final label = nv == 'chicken'
-                        ? '\u{1F357} Chicken'
-                        : (nv == 'fish' ? '\u{1F41F} Fresh Fish' : '\u{1F95A} Eggs');
+                    final label = nv == 'chicken' ? '\u{1F357} Chicken' : '\u{1F95A} Eggs';
                     return Expanded(
                       child: Padding(
-                        padding: EdgeInsets.only(right: nv == 'eggs' ? 0 : 8),
+                        padding: EdgeInsets.only(right: nv == 'eggs' ? 0 : 10),
                         child: GestureDetector(
                           onTap: () => setState(() => _nonVegType = nv),
                           child: AnimatedContainer(
@@ -655,97 +634,175 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                         height: 1.35,
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor: _effectiveStartDate == _todayOnly
-                                  ? AppColors.royalBlue
-                                  : AppColors.white,
-                              foregroundColor: _effectiveStartDate == _todayOnly
-                                  ? Colors.white
-                                  : AppColors.royalBlue,
-                              side: BorderSide(
-                                color: !_canBookDailyToday
-                                    ? AppColors.border
-                                    : AppColors.royalBlue,
-                              ),
-                              padding: const EdgeInsets.symmetric(vertical: 9),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                            ),
-                            onPressed: !_canBookDailyToday
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: !_canBookDailyToday
                                 ? null
                                 : () => setState(() => _startDate = _todayOnly),
-                            child: Text(
-                              !_canBookDailyToday
-                                  ? 'Today Closed'
-                                  : 'Today',
-                              style: const TextStyle(fontSize: 12),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                              decoration: BoxDecoration(
+                                color: !_canBookDailyToday
+                                    ? const Color(0xFFF1F5F9)
+                                    : (_effectiveStartDate == _todayOnly
+                                        ? AppColors.royalBlue
+                                        : AppColors.white),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: !_canBookDailyToday
+                                      ? AppColors.border
+                                      : AppColors.royalBlue,
+                                  width: _effectiveStartDate == _todayOnly ? 1.8 : 1.1,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          !_canBookDailyToday ? 'Today Closed' : 'Today',
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: !_canBookDailyToday
+                                                ? AppColors.textSecondary
+                                                : (_effectiveStartDate == _todayOnly
+                                                    ? Colors.white
+                                                    : AppColors.navyDeep),
+                                          ),
+                                        ),
+                                      ),
+                                      if (_effectiveStartDate == _todayOnly && _canBookDailyToday)
+                                        const Icon(Icons.check_circle_rounded, size: 16, color: Colors.white),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    DateFormat('EEE, dd MMM').format(_todayOnly),
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: !_canBookDailyToday
+                                          ? AppColors.textSecondary
+                                          : (_effectiveStartDate == _todayOnly
+                                              ? Colors.white.withValues(alpha: 0.88)
+                                              : AppColors.textSecondary),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () => setState(() => _startDate = _tomorrowOnly),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                              decoration: BoxDecoration(
+                                color: _effectiveStartDate == _tomorrowOnly
+                                    ? AppColors.royalBlue
+                                    : AppColors.white,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: AppColors.royalBlue,
+                                  width: _effectiveStartDate == _tomorrowOnly ? 1.8 : 1.1,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          'Tomorrow',
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: _effectiveStartDate == _tomorrowOnly
+                                                ? Colors.white
+                                                : AppColors.navyDeep,
+                                          ),
+                                        ),
+                                      ),
+                                      if (_effectiveStartDate == _tomorrowOnly)
+                                        const Icon(Icons.check_circle_rounded, size: 16, color: Colors.white),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    DateFormat('EEE, dd MMM').format(_tomorrowOnly),
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: _effectiveStartDate == _tomorrowOnly
+                                          ? Colors.white.withValues(alpha: 0.88)
+                                          : AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: _effectiveStartDate == _dayAfterOnly
+                                ? AppColors.royalBlue
+                                : AppColors.white,
+                            foregroundColor: _effectiveStartDate == _dayAfterOnly
+                                ? Colors.white
+                                : AppColors.navyDeep,
+                            side: BorderSide(
+                              color: _effectiveStartDate == _dayAfterOnly
+                                  ? AppColors.royalBlue
+                                  : AppColors.border,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          onPressed: () => setState(() => _startDate = _dayAfterOnly),
+                          child: Text(
+                            DateFormat('EEE, dd MMM').format(_dayAfterOnly),
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: OutlinedButton(
+                          child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              backgroundColor: _effectiveStartDate == _tomorrowOnly
-                                  ? AppColors.royalBlue
-                                  : AppColors.white,
-                              foregroundColor: _effectiveStartDate == _tomorrowOnly
-                                  ? Colors.white
-                                  : AppColors.royalBlue,
+                              backgroundColor: AppColors.skyLight,
+                              foregroundColor: AppColors.royalBlue,
                               side: const BorderSide(color: AppColors.royalBlue),
-                              padding: const EdgeInsets.symmetric(vertical: 9),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                            ),
-                            onPressed: () => setState(() => _startDate = _tomorrowOnly),
-                            child: const Text('Tomorrow', style: TextStyle(fontSize: 12)),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor: _effectiveStartDate == _dayAfterOnly
-                                  ? AppColors.royalBlue
-                                  : AppColors.white,
-                              foregroundColor: _effectiveStartDate == _dayAfterOnly
-                                  ? Colors.white
-                                  : AppColors.royalBlue,
-                              side: const BorderSide(color: AppColors.royalBlue),
-                              padding: const EdgeInsets.symmetric(vertical: 9),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                            ),
-                            onPressed: () => setState(() => _startDate = _dayAfterOnly),
-                            child: Text(
-                              DateFormat('dd MMM').format(_dayAfterOnly),
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: AppColors.royalBlue,
-                              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
+                                borderRadius: BorderRadius.circular(12),
                               ),
                             ),
                             onPressed: _pickPlanStartDate,
-                            icon: const Icon(Icons.date_range_rounded, size: 14),
+                            icon: const Icon(Icons.date_range_rounded, size: 16),
                             label: Text(
-                              DateFormat('dd MMM').format(_effectiveStartDate),
-                              style: const TextStyle(fontSize: 11.5),
+                              'Pick Date • ${DateFormat('dd MMM').format(_effectiveStartDate)}',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                             ),
                           ),
                         ),

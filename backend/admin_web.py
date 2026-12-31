@@ -55,7 +55,7 @@ def render_admin_page(active_nav: str) -> str:
       <img src="/admin/logo.png" alt="Three Monkeys Logo" class="brand-logo" />
       <div>
         <h1>Three Monkeys Admin</h1>
-        <p class="sub">Ancient recipes in modern hands • Kitchen Portal</p>
+        <p class="sub">The Bachelor Flavours • Kitchen Portal</p>
       </div>
     </div>
     <div id="err_box" class="err"></div>
@@ -477,7 +477,7 @@ async function renderPricing() {{
   const d = await api('/api/admin/pricing');
   const cats = [
     ['veg','Pure Vegetarian'],
-    ['non_veg','Non-Veg (Chicken / Fish / Eggs)'],
+    ['non_veg','Non-Veg (Chicken / Eggs)'],
     ['gym_veg','Gym Veg (High Protein)'],
     ['gym_non_veg','Gym Non-Veg (Macro Pro)']
   ];
@@ -549,7 +549,6 @@ async function renderMenu() {{
             <select id="m_nv">
               <option value="none">None (Veg)</option>
               <option value="chicken">Chicken</option>
-              <option value="fish">Fresh Fish</option>
               <option value="eggs">Eggs</option>
             </select>
           </div>

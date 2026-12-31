@@ -123,11 +123,11 @@ class _AuthScreenState extends State<AuthScreen> {
                 children: [
                   const SizedBox(height: 8),
 
-                  // Borderless Three Monkeys artwork directly on warm cream
+                  // Borderless Three Monkeys artwork directly on warm cream (already includes brand & tagline)
                   PlatedEntrance(
                     child: SizedBox(
-                      width: 215,
-                      height: 174,
+                      width: 245,
+                      height: 215,
                       child: Image.asset(
                         'assets/images/logo_hero_noborder.png',
                         fit: BoxFit.contain,
@@ -135,33 +135,18 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ),
 
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 8),
 
-                  // Editorial Tagline & orange underline right above the sweeping curve cut
+                  // Crisp orange accent underline right above the sweeping curve cut
                   PlatedEntrance(
                     delayMs: 120,
-                    child: Column(
-                      children: [
-                        Text(
-                          'Ancient Recipes\nin Modern Hands',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.navyDeep,
-                            height: 1.22,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Container(
-                          width: 54,
-                          height: 2.2,
-                          decoration: BoxDecoration(
-                            color: AppColors.ctaOrange,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
-                      ],
+                    child: Container(
+                      width: 58,
+                      height: 2.5,
+                      decoration: BoxDecoration(
+                        color: AppColors.ctaOrange,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                     ),
                   ),
 

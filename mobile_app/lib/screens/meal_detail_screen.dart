@@ -124,24 +124,8 @@ class _MealDetailScreenState extends State<MealDetailScreen>
                       padding: const EdgeInsets.fromLTRB(18, 8, 18, 36),
                       curveDepthFactor: 0.74,
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          GestureDetector(
-                            onTap: _handleBackWithZoomIn,
-                            child: Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.16),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                Icons.arrow_back_ios_new_rounded,
-                                color: Colors.white,
-                                size: 18,
-                              ),
-                            ),
-                          ),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                             decoration: BoxDecoration(
@@ -157,7 +141,6 @@ class _MealDetailScreenState extends State<MealDetailScreen>
                               ),
                             ),
                           ),
-                          const SizedBox(width: 40),
                         ],
                       ),
                     ),
@@ -288,7 +271,6 @@ class _MealDetailScreenState extends State<MealDetailScreen>
                               alignment: WrapAlignment.center,
                               children: [
                                 _proteinChip('chicken', '🍗 Chicken'),
-                                _proteinChip('fish', '🐟 Fresh Fish'),
                                 _proteinChip('eggs', '🥚 Eggs'),
                               ],
                             ),

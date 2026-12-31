@@ -38,7 +38,7 @@ async def register_user(client: httpx.AsyncClient, phone: str = "9876500001", na
             "pincode": "560034",
             "otp": otp,
             "preferred_category": "non_veg",
-            "preferred_non_veg": "fish",
+            "preferred_non_veg": "eggs",
         },
     )
     assert r2.status_code == 200
@@ -84,12 +84,15 @@ def test_menu_categories_and_non_veg_subtypes(tmp_path: Path):
                 assert len(res.json()["menus"]) >= 1
 
             for cat in ("non_veg", "gym_non_veg"):
-                for nv in ("chicken", "fish", "eggs"):
+                for nv in ("chicken", "eggs"):
                     res = await client.get("/api/menu/today", params={"category": cat, "non_veg_type": nv})
                     assert res.status_code == 200
                     menus = res.json()["menus"]
                     assert len(menus) == 1
                     assert menus[0]["non_veg_type"] == nv
+                fish_res = await client.get("/api/menu/today", params={"category": cat, "non_veg_type": "fish"})
+                assert fish_res.status_code == 200
+                assert all(m["non_veg_type"] != "fish" for m in fish_res.json()["menus"])
 
     asyncio.run(run())
 
@@ -439,10 +442,10 @@ def test_admin_banners_login_holds_and_notification_dismiss(tmp_path: Path):
             assert "ao_file" in addons_html
 
             # 6. Independent Customer Website pages & per-item API (/api/menu/item/{category})
-            item_res = await client.get("/api/menu/item/non_veg", params={"non_veg_type": "fish"})
+            item_res = await client.get("/api/menu/item/non_veg", params={"non_veg_type": "eggs"})
             assert item_res.status_code == 200
             assert item_res.json()["category"] == "non_veg"
-            assert item_res.json()["menu"]["non_veg_type"] == "fish"
+            assert item_res.json()["menu"]["non_veg_type"] == "eggs"
 
             for web_url, expected_mode in (
                 ("/", "landing"),
@@ -857,9 +860,12 @@ def test_saved_addresses_my_plans_and_web_about_help(tmp_path: Path):
             # 1. Web pages render About Three Monkeys, Help & Support, Facebook link, and My Plans
             landing_html = (await client.get("/")).text
             assert "About Three Monkeys" in landing_html
+            assert "The Bachelor Flavours" in landing_html
             assert "Help &amp; Support" in landing_html
             assert "support@threemonkeys.kitchen" in landing_html
             assert "https://www.facebook.com/share/1EPpEQRgS2/" in landing_html
+            assert "glass-modal" in landing_html
+            assert "plan-date-grid" in landing_html
 
             profile_html = (await client.get("/profile")).text
             assert "My Plans (Active &amp; Taken)" in profile_html

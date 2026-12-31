@@ -1,11 +1,14 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/kitchen_models.dart';
 import '../services/kitchen_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/curved_blue_header.dart';
 import '../widgets/food_serving_animations.dart';
 import 'meal_detail_screen.dart';
+import 'my_plans_page.dart';
+import 'notifications_page.dart';
 
 class _OrbitDish {
   final String category;
@@ -73,7 +76,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       tabIcon: Icons.restaurant_rounded,
       menuName: 'Non-Veg Daily',
       planTag: 'NON-VEG • DAILY',
-      subtitle: 'Chicken, Fish or Eggs traditional meal',
+      subtitle: 'Chicken or Eggs traditional meal',
       imageAsset: 'assets/images/non_veg_thali.jpg',
       isNonVeg: true,
     ),
@@ -93,6 +96,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   late double _animStartIndex;
   late double _animTargetIndex;
   late final AnimationController _spinCtrl;
+  Curve _spinCurve = Curves.easeOutBack;
+  int _lastHapticIdx = 0;
 
   @override
   void initState() {
@@ -101,11 +106,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _orbitIndex = (initial >= 0 ? initial : 0).toDouble();
     _animStartIndex = _orbitIndex;
     _animTargetIndex = _orbitIndex;
+    _lastHapticIdx = _activeIdx;
     _spinCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 520),
     )..addListener(() {
-        final t = Curves.easeOutBack.transform(_spinCtrl.value);
+        final t = _spinCurve.transform(_spinCtrl.value);
         setState(() {
           _orbitIndex = _animStartIndex + (_animTargetIndex - _animStartIndex) * t;
         });
@@ -123,10 +129,41 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     return ((_orbitIndex.round() % len) + len) % len;
   }
 
-  void _spinToIndex(double target) {
+  void _spinToIndex(double target, {Curve curve = Curves.easeOutBack, int durationMs = 520}) {
+    _spinCurve = curve;
+    _spinCtrl.duration = Duration(milliseconds: durationMs);
     _animStartIndex = _orbitIndex;
     _animTargetIndex = target;
     _spinCtrl.forward(from: 0);
+  }
+
+  void _onWheelDragStart(DragStartDetails details) {
+    if (_spinCtrl.isAnimating) {
+      _spinCtrl.stop();
+    }
+    _lastHapticIdx = _activeIdx;
+  }
+
+  void _onWheelDragUpdate(DragUpdateDetails details) {
+    setState(() {
+      _orbitIndex = _orbitIndex - details.delta.dy / 96.0;
+    });
+    final nextIdx = _activeIdx;
+    if (nextIdx != _lastHapticIdx) {
+      _lastHapticIdx = nextIdx;
+      HapticFeedback.selectionClick();
+      widget.store.setMealSelection(category: _dishes[nextIdx].category);
+    }
+  }
+
+  void _onWheelDragEnd(DragEndDetails details) {
+    final vy = details.primaryVelocity ?? 0.0;
+    final momentumSteps = (-vy / 650.0).clamp(-2.0, 2.0);
+    final snapped = (_orbitIndex + momentumSteps).roundToDouble();
+    final len = _dishes.length;
+    final targetIdx = ((snapped.toInt() % len) + len) % len;
+    _spinToIndex(snapped, curve: Curves.easeOutCubic, durationMs: 420);
+    widget.store.setMealSelection(category: _dishes[targetIdx].category);
   }
 
   void _selectDishByPlate(int dishIdx) {
@@ -217,8 +254,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16.5,
                           color: AppColors.navyDeep,
                         ),
                       ),
@@ -228,7 +265,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11.5,
-                          fontWeight: FontWeight.w400,
+                          fontWeight: FontWeight.w500,
                           color: AppColors.brightBlue,
                         ),
                       ),
@@ -486,58 +523,90 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 return Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    // Left Royal Navy Half-Moon Disc
+                    // Unified Scrollable Wheel Layer (tightly bounded to Blue Half-Moon Disc + Orbiting Plates)
                     Positioned(
-                      left: cx - discRadius,
-                      top: cy - discRadius,
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: min(centerPlateRight + 16.0, w - cardWidth - 10.0),
                       child: GestureDetector(
-                        onVerticalDragUpdate: (details) {
-                          setState(() {
-                            _orbitIndex = _orbitIndex - details.delta.dy / 115.0;
-                          });
-                        },
-                        onVerticalDragEnd: (_) {
-                          final snapped = _orbitIndex.roundToDouble();
-                          _spinToIndex(snapped);
-                          widget.store.setMealSelection(category: _dishes[_activeIdx].category);
-                        },
-                        child: Container(
-                          width: discRadius * 2,
-                          height: discRadius * 2,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: const LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [AppColors.navyDeep, AppColors.royalBlue],
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppColors.navyDeep.withValues(alpha: 0.24),
-                                blurRadius: 24,
-                                offset: const Offset(8, 10),
-                              ),
-                            ],
-                          ),
-                          child: Center(
-                            child: Container(
-                              width: discRadius * 1.45,
-                              height: discRadius * 1.45,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.08),
-                                  width: 1.5,
+                        behavior: HitTestBehavior.opaque,
+                        onVerticalDragStart: _onWheelDragStart,
+                        onVerticalDragUpdate: _onWheelDragUpdate,
+                        onVerticalDragEnd: _onWheelDragEnd,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            // Left Royal Navy Half-Moon Disc with rotating luxury dial ring
+                            Positioned(
+                              left: cx - discRadius,
+                              top: cy - discRadius,
+                              child: Transform.rotate(
+                                angle: -_orbitIndex * (pi / 3.2),
+                                child: Container(
+                                  width: discRadius * 2,
+                                  height: discRadius * 2,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    gradient: const LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [AppColors.navyDeep, AppColors.royalBlue],
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: AppColors.navyDeep.withValues(alpha: 0.24),
+                                        blurRadius: 24,
+                                        offset: const Offset(8, 10),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Container(
+                                        width: discRadius * 1.45,
+                                        height: discRadius * 1.45,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.white.withValues(alpha: 0.10),
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                      ),
+                                      ...List.generate(12, (tick) {
+                                        final tickAngle = tick * (2 * pi / 12);
+                                        final tickR = discRadius * 0.80;
+                                        return Transform.translate(
+                                          offset: Offset(
+                                            tickR * cos(tickAngle),
+                                            tickR * sin(tickAngle),
+                                          ),
+                                          child: Container(
+                                            width: tick % 3 == 0 ? 6 : 3.5,
+                                            height: tick % 3 == 0 ? 6 : 3.5,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: Colors.white.withValues(
+                                                alpha: tick % 3 == 0 ? 0.36 : 0.18,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
+
+                            // Orbiting Dish Plates
+                            ...plateWidgets,
+                          ],
                         ),
                       ),
                     ),
-
-                    // Orbiting Dish Plates
-                    ...plateWidgets,
 
                     // Compact Narrow Floating White Spotlight Card leaving generous room for wheel & plate
                     Positioned(
@@ -704,7 +773,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               child: PlatedEntrance(
                 child: _ActiveHomePlanBanner(
                   sub: activeSub,
-                  onTap: widget.onGoToPlans,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MyPlansPage(
+                          store: widget.store,
+                          onGoToPlans: widget.onGoToPlans,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             )
@@ -742,157 +820,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _showNotificationsSheet(BuildContext context) {
-    final store = widget.store;
-    store.markNotificationsRead();
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppColors.creamBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-      ),
-      builder: (_) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.72,
-        maxChildSize: 0.88,
-        builder: (context, ctrl) => Column(
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(color: AppColors.border, borderRadius: BorderRadius.circular(4)),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(18, 18, 18, 6),
-              child: Row(
-                children: [
-                  Icon(Icons.notifications_active_outlined, color: AppColors.royalBlue),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Kitchen Alerts & Daily Menu Pushes',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(18, 0, 18, 10),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Swipe left or right to delete a notification',
-                  style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
-                ),
-              ),
-            ),
-            Expanded(
-              child: AnimatedBuilder(
-                animation: store,
-                builder: (context, _) {
-                  if (store.notifications.isEmpty) {
-                    return const Center(
-                      child: Text(
-                        'No notifications right now',
-                        style: TextStyle(
-                          color: AppColors.textSecondary,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    );
-                  }
-                  return ListView.separated(
-                    controller: ctrl,
-                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
-                    itemCount: store.notifications.length,
-                    separatorBuilder: (context, i) => const SizedBox(height: 10),
-                    itemBuilder: (context, i) {
-                      final n = store.notifications[i];
-                      return Dismissible(
-                        key: ValueKey('notif_${n.id}'),
-                        direction: DismissDirection.horizontal,
-                        onDismissed: (_) => store.deleteNotification(n.id),
-                        background: Container(
-                          alignment: Alignment.centerLeft,
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          decoration: BoxDecoration(
-                            color: Colors.redAccent,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: const Icon(Icons.delete_outline_rounded, color: Colors.white),
-                        ),
-                        secondaryBackground: Container(
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          decoration: BoxDecoration(
-                            color: Colors.redAccent,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: const Icon(Icons.delete_outline_rounded, color: Colors.white),
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: AppColors.white,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: AppColors.border),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: AppColors.royalBlue,
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      n.notifType.toUpperCase(),
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    n.createdAt.length >= 16 ? n.createdAt.substring(11, 16) : '',
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                n.title,
-                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                n.body,
-                                style: const TextStyle(
-                                  color: AppColors.textSecondary,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
+    Navigator.of(context).push(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 360),
+        reverseTransitionDuration: const Duration(milliseconds: 280),
+        pageBuilder: (_, animation, secondaryAnimation) =>
+            NotificationsPage(store: widget.store),
+        transitionsBuilder: (_, animation, secondaryAnimation, child) {
+          final fade = CurvedAnimation(parent: animation, curve: Curves.easeOut);
+          final slide = Tween<Offset>(
+            begin: const Offset(0, 0.05),
+            end: Offset.zero,
+          ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
+          return FadeTransition(
+            opacity: fade,
+            child: SlideTransition(position: slide, child: child),
+          );
+        },
       ),
     );
   }

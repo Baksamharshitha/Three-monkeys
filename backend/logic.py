@@ -10,7 +10,7 @@ DELIVERY_RADIUS_KM = 6.0
 
 VALID_CATEGORIES = ("veg", "non_veg", "gym_veg", "gym_non_veg")
 NON_VEG_CATEGORIES = ("non_veg", "gym_non_veg")
-VALID_NON_VEG_TYPES = ("chicken", "fish", "eggs")
+VALID_NON_VEG_TYPES = ("chicken", "eggs")
 VALID_PLAN_TYPES = ("daily", "weekly", "monthly")
 VALID_MEAL_SLOTS = ("lunch", "dinner", "both")
 
