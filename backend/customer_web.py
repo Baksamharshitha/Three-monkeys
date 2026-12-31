@@ -1081,7 +1081,10 @@ def render_customer_web(page_mode: str = "landing", category: str = "veg") -> st
       padding: 52px 0 28px;
       margin-top: 32px;
     }
-    .site-footer-grid { display: grid; grid-template-columns: 1.15fr 1.15fr 0.7fr; gap: 32px; margin-bottom: 34px; }
+    .site-footer-grid { display: grid; grid-template-columns: 1.05fr 1fr 1fr 0.85fr; gap: 26px; margin-bottom: 34px; }
+    @media (max-width: 1120px) {
+      .site-footer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
     .site-footer h3 { margin: 0 0 12px; font-size: 16px; font-weight: 600; color: #FDE68A; }
     .site-footer p, .site-footer li { font-size: 13px; line-height: 1.65; color: rgba(255, 255, 255, 0.78); margin: 0 0 8px; }
     .site-footer ul { margin: 0; padding-left: 16px; }
@@ -1319,6 +1322,8 @@ const _initRoute = resolveRouteFromLocation();
 const state = {
   token: localStorage.getItem('tm_cust_token') || '',
   user: null,
+  savedAddresses: [],
+  addrLabel: 'Home',
   activeSub: null,
   history: [],
   menus: [],
@@ -1447,7 +1452,7 @@ function _updateMapPickerUI() {
   const box = document.getElementById('map_zone_feedback');
   const btn = document.getElementById('map_confirm_btn');
   const addrPrev = document.getElementById('map_selected_addr');
-  if (addrPrev) addrPrev.textContent = _mapPicker.address || 'Tap anywhere on OpenStreetMap to select your delivery point';
+  if (addrPrev) addrPrev.textContent = _mapPicker.address || 'Tap anywhere on Map to select your delivery point';
   if (box) {
     box.className = _mapPicker.withinZone ? 'zone-banner-ok' : 'zone-banner-warn';
     box.innerHTML = _mapPicker.withinZone
@@ -1508,13 +1513,13 @@ async function searchMapPlaces(silent = false) {
   const q = (inp ? inp.value : '').trim();
   const listEl = document.getElementById('map_suggest_list');
   if (q.length < 2) {
-    if (!silent) showToast('Enter at least 2 characters to search OpenStreetMap.', true);
+    if (!silent) showToast('Enter at least 2 characters to search Map.', true);
     if (listEl) listEl.style.display = 'none';
     return;
   }
   if (listEl) {
     listEl.style.display = 'block';
-    listEl.innerHTML = '<div style="padding:10px 12px;font-size:12.5px;color:var(--muted)">Searching OpenStreetMap...</div>';
+    listEl.innerHTML = '<div style="padding:10px 12px;font-size:12.5px;color:var(--muted)">Searching Map...</div>';
   }
   try {
     const res = await api('/api/maps/search?q=' + encodeURIComponent(q));
@@ -1611,7 +1616,7 @@ function openMapPicker(target) {
     : ((document.getElementById('p_addr')?.value || (state.user && state.user.address)) || KITCHEN_CFG.address);
 
   openModal(`
-    <h3 style="margin:0 0 4px;color:var(--navy);font-weight:700">Select Delivery Location (OpenStreetMap)</h3>
+    <h3 style="margin:0 0 4px;color:var(--navy);font-weight:700">Select Delivery Location (Map)</h3>
     <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted)">
       Kitchen: <b>${esc(KITCHEN_CFG.address)}</b> • Delivery within <b>${KITCHEN_CFG.radiusKm} km radius</b> only.
     </p>
@@ -1635,7 +1640,7 @@ function openMapPicker(target) {
   setTimeout(() => {
     const el = document.getElementById('osm_map_canvas');
     if (!el || typeof window.L === 'undefined') {
-      if (el) el.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted)">OpenStreetMap library loading failed. Please check internet connection.</div>';
+      if (el) el.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted)">Map library loading failed. Please check internet connection.</div>';
       return;
     }
     const map = L.map('osm_map_canvas').setView([_mapPicker.lat, _mapPicker.lng], 13);
@@ -1763,6 +1768,7 @@ async function loadProfilePageData() {
     api('/api/notifications'),
   ]);
   state.user = meRes.user;
+  state.savedAddresses = meRes.addresses || [];
   state.activeSub = subRes.active_subscription;
   state.history = subRes.history || [];
   if (menuRes && menuRes.menus) state.menus = menuRes.menus;
@@ -1784,6 +1790,7 @@ async function bootstrap() {
     try {
       const me = await api('/api/users/me');
       state.user = me.user;
+      state.savedAddresses = me.addresses || [];
       state.activeSub = me.active_subscription;
       if (state.page === 'login' || state.page === 'landing') {
         window.location.replace('/home');
@@ -1897,7 +1904,7 @@ function renderLoginPage() {
               ${isReg ? `
                 <input id="auth_name" class="field" placeholder="Full Name" value="${esc(state.authName)}" oninput="state.authName=this.value" required />
                 <button type="button" class="map-pick-btn" onclick="openMapPicker('auth')">
-                  <span>🗺️ Select Delivery Location on OpenStreetMap (6 km Madhapur)</span>
+                  <span>🗺️ Select Delivery Location on Map (6 km Madhapur)</span>
                 </button>
                 ${state.authLat != null ? `
                   <div class="${state.authDistKm <= KITCHEN_CFG.radiusKm ? 'zone-banner-ok' : 'zone-banner-warn'}" style="margin:0 0 10px">
@@ -1906,7 +1913,7 @@ function renderLoginPage() {
                       : `🚫 We're coming soon to your place! (${state.authDistKm.toFixed(2)} km > 6 km)`}
                   </div>
                 ` : ''}
-                <input id="auth_addr" class="field" placeholder="Delivery Address (or pick on OpenStreetMap above)" value="${esc(state.authAddr)}" oninput="state.authAddr=this.value" required />
+                <input id="auth_addr" class="field" placeholder="Delivery Address (or pick on Map above)" value="${esc(state.authAddr)}" oninput="state.authAddr=this.value" required />
               ` : ''}
               <input id="auth_phone" class="field" type="tel" placeholder="Enter Mobile Number" value="${esc(state.authPhone)}" oninput="state.authPhone=this.value" required />
               <button type="button" class="btn-outline-blue" style="width:100%;border-radius:14px;margin-bottom:10px" ${state.authBusy ? 'disabled' : ''} onclick="handleRequestOtp()">Request OTP</button>
@@ -2113,6 +2120,22 @@ function renderSiteLegalFooter() {
     <footer class="site-footer">
       <div class="container">
         <div class="site-footer-grid">
+          <div>
+            <h3>About Three Monkeys</h3>
+            <p>
+              <b>Three Monkeys — Ancient recipes in modern hands.</b> Freshly prepared Pure Veg, traditional Non-Veg
+              (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals cooked every morning with zero preservatives.
+            </p>
+            <h3 style="margin-top:18px">Help &amp; Support</h3>
+            <ul>
+              <li><b>Daily Lunch Delivery:</b> Fresh hot delivery by <b>1:00 PM</b> daily.</li>
+              <li><b>Hold Meal Rule:</b> Pause any upcoming day before <b>8:00 AM</b> (+1 day carry-forward).</li>
+              <li><b>Add-Ons Window:</b> Active subscribers order extras between <b>8:00 AM – 11:00 AM</b>.</li>
+              <li><b>Support Desk:</b> <a href="mailto:${esc(PUBLIC_ENV_CONFIG.supportEmail || 'support@threemonkeys.kitchen')}" style="color:#FDE68A">${esc(PUBLIC_ENV_CONFIG.supportEmail || 'support@threemonkeys.kitchen')}</a></li>
+              <li><b>Kitchen Hub:</b> Madhapur (${esc(String(KITCHEN_CFG.radiusKm))} km Delivery Radius)</li>
+            </ul>
+          </div>
+
           <div>
             <h3>Privacy Policy</h3>
             <p>
@@ -2850,11 +2873,14 @@ function renderProfilePage() {
           `}
 
           <div style="border-top:1px solid rgba(255,255,255,0.14);padding-top:14px">
-            <button class="rail-link-btn" onclick="openInfoModal('Privacy Policy',['Your name, mobile number, and delivery address are used strictly for fresh 1:00 PM tiffin delivery and OTP verification.','Payment references are stored securely without retaining raw card credentials.'])">
+            <button class="rail-link-btn" onclick="openInfoModal('Privacy Policy',['Your name, mobile number, and delivery address are used strictly for fresh 1:00 PM tiffin delivery and OTP verification.','Payment references are stored securely without retaining raw card credentials.','You may permanently delete your account and associated records anytime from this screen.'])">
               <span>🔒 Privacy Policy</span><span>→</span>
             </button>
-            <button class="rail-link-btn" onclick="openInfoModal('Help & Support',['Daily Lunch Delivery: 1:00 PM.','Hold Meal Rule: Before 8:00 AM of that day.','Add-Ons Window: 8:00 AM to 11:00 AM.'])">
-              <span>💬 Help &amp; Kitchen Rules</span><span>→</span>
+            <button class="rail-link-btn" onclick="openInfoModal('Help & Support',['Daily Lunch Delivery: Freshly cooked meals are delivered hot by 1:00 PM daily.','Hold Meal Rule: Weekly & Monthly members can hold a meal day before 8:00 AM (+1 day carry-forward).','Add-Ons Window: Extra sides & protein add-ons can be ordered daily between 8:00 AM and 11:00 AM.','Support Email: ' + (PUBLIC_ENV_CONFIG.supportEmail || 'support@threemonkeys.kitchen'),'Kitchen Hub: ' + KITCHEN_CFG.address + ' (' + KITCHEN_CFG.radiusKm + ' km delivery radius).'])">
+              <span>💬 Help &amp; Support</span><span>→</span>
+            </button>
+            <button class="rail-link-btn" onclick="openInfoModal('About Three Monkeys',['Three Monkeys — Ancient recipes in modern hands.','Freshly prepared Pure Veg, Non-Veg (Chicken, Fresh Fish, Eggs), and Macro-Tracked Gym meals cooked each morning with cold-pressed oils and zero preservatives.','Delivering across ' + KITCHEN_CFG.radiusKm + ' km around our Madhapur kitchen hub at 1:00 PM daily.','©2026 Navyara Media. All rights reserved.'])">
+              <span>🐒 About Three Monkeys</span><span>→</span>
             </button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px">
               <button class="btn-ghost-white" style="padding:9px 12px;font-size:12.5px" onclick="logoutCustomer()">Logout</button>
@@ -2917,6 +2943,50 @@ function renderProfilePage() {
                     <div style="font-size:13px;color:var(--muted);margin-top:3px">Subscribe to Pure Veg, Non-Veg, or Gym meals for 1:00 PM daily lunch delivery.</div>
                   </div>
                   <a href="/plans" class="btn-royal" style="padding:10px 18px;font-size:13px" onclick="return navRoute(event, '/plans', 'plans')">Explore Plans →</a>
+                </div>
+              `}
+            </div>
+          </div>
+
+          <div class="hold-concierge-card" style="margin-bottom:22px">
+            <div class="detail-card-cream-cap">
+              <div>
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:var(--royal);text-transform:uppercase">Plan History &amp; Active Pass</div>
+                <h3 class="serif" style="margin:2px 0 0;font-size:21px;color:var(--navy)">My Plans (Active &amp; Taken)</h3>
+              </div>
+              <span class="badge blue">${(state.history || []).length} ${(state.history || []).length === 1 ? 'Plan' : 'Plans'}</span>
+            </div>
+            <div style="padding:22px">
+              ${(state.history || []).length ? `
+                <div style="display:grid;gap:12px">
+                  ${(state.history || []).map(p => {
+                    const isAct = p.status === 'active';
+                    const pLabel = p.plan_type === 'daily' ? 'Daily Trial (1 Day)' : (p.plan_type === 'monthly' ? 'Monthly Pro (30 Days)' : 'Weekly Flex (7 Days)');
+                    const cLabel = (CAT_LABEL[p.category] || p.category) + (p.non_veg_type && p.non_veg_type !== 'none' ? ' • ' + (NV_LABEL[p.non_veg_type] || p.non_veg_type) : '');
+                    return `
+                      <div style="padding:15px 17px;border-radius:16px;border:1.5px solid ${isAct ? 'var(--royal)' : 'var(--border)'};background:${isAct ? '#F8FBFF' : 'var(--bg)'}">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:8px">
+                          <div>
+                            <div style="font-size:15px;font-weight:700;color:var(--navy)">${esc(pLabel)} • ${esc(cLabel)}</div>
+                            <div style="font-size:12.5px;color:var(--muted);margin-top:2px">${esc(p.menu_title || cLabel + ' Signature Box')}</div>
+                          </div>
+                          <span class="badge ${isAct ? 'blue' : ''}" style="${isAct ? 'background:var(--royal);color:#fff' : 'background:rgba(15,23,42,0.08);color:var(--navy)'}">
+                            ${isAct ? 'ACTIVE PLAN' : 'TAKEN • ' + esc((p.status || 'completed').toUpperCase())}
+                          </span>
+                        </div>
+                        <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--navy)">
+                          <span>📅 <b>${esc(p.start_date)}</b> → <b>${esc(p.effective_end_date)}</b></span>
+                          <span>💳 <b>₹${Math.round(p.amount_paid || 0)}</b> (${esc(p.payment_method || 'UPI')})</span>
+                          <span>🍽️ ${isAct ? (p.remaining_meals ?? 0) + ' remaining' : (p.delivered_count ?? 0) + ' delivered'}${p.held_count ? ' • ' + p.held_count + ' held' : ''}</span>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+                  <div style="font-size:13.5px;color:var(--muted)">No taken or active meal plans yet. Choose Daily Trial, Weekly Flex, or Monthly Pro to get started.</div>
+                  <a href="/plans" class="btn-royal" style="padding:10px 18px;font-size:13px" onclick="return navRoute(event, '/plans', 'plans')">Choose Plan →</a>
                 </div>
               `}
             </div>
@@ -3007,25 +3077,59 @@ function renderProfilePage() {
           <div class="hold-concierge-card">
               <div class="detail-card-cream-cap">
                 <div>
-                  <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:var(--royal);text-transform:uppercase">Account &amp; Address Book</div>
-                  <h3 class="serif" style="margin:2px 0 0;font-size:21px;color:var(--navy)">Delivery Address &amp; Chef Notes</h3>
+                  <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:var(--royal);text-transform:uppercase">Address Book &amp; Delivery Zone</div>
+                  <h3 class="serif" style="margin:2px 0 0;font-size:21px;color:var(--navy)">Saved Delivery Addresses</h3>
                 </div>
-                <span class="badge blue">1:00 PM Drop</span>
+                <span class="badge blue">${(state.savedAddresses || []).length} Saved</span>
               </div>
               <div style="padding:22px">
-                <button type="button" class="map-pick-btn" onclick="openMapPicker('profile')">
-                  <span>🗺️ Pick / Change Address on OpenStreetMap (6 km Radius)</span>
-                </button>
-                <div id="profile_zone_pill" class="${(u.distance_km != null && u.distance_km > KITCHEN_CFG.radiusKm) ? 'zone-banner-warn' : 'zone-banner-ok'}" style="margin:0 0 14px">
+                <div id="profile_zone_pill" class="${(u.distance_km != null && u.distance_km > KITCHEN_CFG.radiusKm) ? 'zone-banner-warn' : 'zone-banner-ok'}" style="margin:0 0 16px">
                   ${u.distance_km != null
                     ? (u.distance_km <= KITCHEN_CFG.radiusKm
-                        ? `✓ Within ${KITCHEN_CFG.radiusKm} km zone (${Number(u.distance_km).toFixed(2)} km from Madhapur kitchen)`
-                        : `🚫 We're coming soon to your place! (${Number(u.distance_km).toFixed(2)} km > 6 km)`)
-                    : `📍 Kitchen Hub: Madhapur (${KITCHEN_CFG.radiusKm} km delivery radius)`}
+                        ? `✓ Active Delivery Zone: Within ${KITCHEN_CFG.radiusKm} km (${Number(u.distance_km).toFixed(2)} km from Madhapur kitchen)`
+                        : `🚫 We're coming soon to your place! (${Number(u.distance_km).toFixed(2)} km > ${KITCHEN_CFG.radiusKm} km)`)
+                    : `📍 Delivery Location & Zone: Madhapur (${KITCHEN_CFG.radiusKm} km delivery radius)`}
                 </div>
-                <form onsubmit="saveProfile(event)">
-                  <label class="field-lbl">Full Name</label>
-                  <input id="p_name" class="field" placeholder="Full Name" value="${esc(u.name || '')}" required />
+
+                ${(state.savedAddresses || []).length ? `
+                  <div style="display:grid;gap:10px;margin-bottom:18px">
+                    ${(state.savedAddresses || []).map(a => `
+                      <div style="padding:13px 15px;border-radius:15px;border:1.5px solid ${a.is_default ? 'var(--royal)' : 'var(--border)'};background:${a.is_default ? '#F8FBFF' : 'var(--bg)'}">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+                          <div style="flex:1;min-width:200px">
+                            <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                              <span style="font-weight:700;font-size:13.5px;color:var(--navy)">📍 ${esc(a.label || 'Home')}</span>
+                              ${a.is_default ? '<span class="badge blue" style="background:var(--royal);color:#fff;font-size:10.5px;padding:2px 8px">ACTIVE</span>' : ''}
+                              ${a.distance_km != null ? `<span style="font-size:11.5px;color:var(--muted)">${Number(a.distance_km).toFixed(2)} km</span>` : ''}
+                            </div>
+                            <div style="font-size:13px;color:var(--navy);line-height:1.45">${esc(a.address)}</div>
+                            ${(a.landmark || a.pincode) ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">${[a.landmark, a.pincode].filter(Boolean).map(esc).join(' • ')}</div>` : ''}
+                          </div>
+                          <div style="display:flex;gap:8px;align-items:center">
+                            ${!a.is_default ? `<button type="button" class="btn-outline-blue" style="padding:6px 12px;font-size:12px" onclick="selectSavedAddress(${a.id})">Deliver Here</button>` : ''}
+                            ${(state.savedAddresses || []).length > 1 ? `<button type="button" style="background:none;color:var(--nv);font-size:12px;font-weight:600;padding:4px 6px" onclick="deleteSavedAddress(${a.id})">Remove</button>` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+
+                <button type="button" class="map-pick-btn" onclick="openMapPicker('profile')">
+                  <span>🗺️ Pick / Change Address on Map (${KITCHEN_CFG.radiusKm} km Radius)</span>
+                </button>
+
+                <form onsubmit="saveProfile(event)" style="margin-top:12px">
+                  <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:12px">
+                    <div>
+                      <label class="field-lbl">Address Label</label>
+                      <input id="p_addr_label" class="field" placeholder="Home / Office / Other" value="${esc(state.addrLabel || 'Home')}" />
+                    </div>
+                    <div>
+                      <label class="field-lbl">Full Name</label>
+                      <input id="p_name" class="field" placeholder="Full Name" value="${esc(u.name || '')}" required />
+                    </div>
+                  </div>
                   <label class="field-lbl">Delivery Address</label>
                   <input id="p_addr" class="field" placeholder="Delivery Address" value="${esc(u.address || '')}" required />
                   <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:12px">
@@ -3040,7 +3144,10 @@ function renderProfilePage() {
                   </div>
                   <label class="field-lbl">Chef / Spice Notes</label>
                   <input id="p_notes" class="field" placeholder="Less spicy, no onion, extra sambar..." value="${esc(u.dietary_notes || '')}" />
-                  <button type="submit" class="btn-royal" style="width:100%;padding:13px;font-size:14.5px;margin-top:4px">Save Address &amp; Preferences</button>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px">
+                    <button type="submit" class="btn-royal" style="padding:13px;font-size:13.5px">Update Active Address</button>
+                    <button type="button" class="btn-outline-blue" style="padding:13px;font-size:13.5px" onclick="saveNewAddressToBook()">+ Save as New Address</button>
+                  </div>
                 </form>
               </div>
             </div>
@@ -3307,10 +3414,74 @@ async function saveProfile(ev) {
       }),
     });
     state.user = res.user;
+    state.savedAddresses = res.addresses || state.savedAddresses || [];
     state.profileLat = res.user.latitude ?? null;
     state.profileLng = res.user.longitude ?? null;
     state.profileDistKm = res.user.distance_km ?? null;
     showToast('Delivery address updated!');
+    render();
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function saveNewAddressToBook() {
+  const lat = state.profileLat ?? state.user?.latitude ?? null;
+  const lng = state.profileLng ?? state.user?.longitude ?? null;
+  const distKm = state.profileDistKm ?? ((lat != null && lng != null) ? distanceKmFromKitchen(lat, lng) : null);
+  if (distKm != null && !isWithinKitchenZone(lat, lng)) {
+    showToast(comingSoonMsg(distKm), true);
+    return;
+  }
+  const addressVal = (document.getElementById('p_addr')?.value || '').trim();
+  if (!addressVal) {
+    showToast('Please enter or pick a delivery address', true);
+    return;
+  }
+  const labelVal = (document.getElementById('p_addr_label')?.value || 'Home').trim() || 'Home';
+  state.addrLabel = labelVal;
+  try {
+    const res = await api('/api/users/me/addresses', {
+      method: 'POST',
+      body: JSON.stringify({
+        label: labelVal,
+        name: (document.getElementById('p_name')?.value || '').trim(),
+        address: addressVal,
+        landmark: (document.getElementById('p_land')?.value || '').trim(),
+        pincode: (document.getElementById('p_pin')?.value || '').trim(),
+        latitude: lat,
+        longitude: lng,
+        dietary_notes: (document.getElementById('p_notes')?.value || '').trim(),
+        make_default: true,
+      }),
+    });
+    state.user = res.user;
+    state.savedAddresses = res.addresses || [];
+    state.profileLat = res.user.latitude ?? null;
+    state.profileLng = res.user.longitude ?? null;
+    state.profileDistKm = res.user.distance_km ?? null;
+    showToast('New address saved to Address Book!');
+    render();
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function selectSavedAddress(addrId) {
+  try {
+    const res = await api('/api/users/me/addresses/' + addrId + '/select', { method: 'PUT' });
+    state.user = res.user;
+    state.savedAddresses = res.addresses || [];
+    state.profileLat = res.user.latitude ?? null;
+    state.profileLng = res.user.longitude ?? null;
+    state.profileDistKm = res.user.distance_km ?? null;
+    showToast('Active delivery address switched!');
+    render();
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function deleteSavedAddress(addrId) {
+  try {
+    const res = await api('/api/users/me/addresses/' + addrId, { method: 'DELETE' });
+    state.user = res.user;
+    state.savedAddresses = res.addresses || [];
+    showToast('Address removed from Address Book');
     render();
   } catch (e) { showToast(e.message, true); }
 }

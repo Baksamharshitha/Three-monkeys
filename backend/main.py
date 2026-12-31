@@ -163,6 +163,18 @@ class UpdateProfileIn(BaseModel):
     dietary_notes: str | None = None
 
 
+class SaveAddressIn(BaseModel):
+    label: str = "Home"
+    name: str | None = None
+    address: str
+    landmark: str = ""
+    pincode: str = ""
+    latitude: float | None = None
+    longitude: float | None = None
+    dietary_notes: str | None = None
+    make_default: bool = True
+
+
 class CreateSubscriptionIn(BaseModel):
     plan_type: str
     category: str
@@ -839,16 +851,94 @@ def verify_otp(payload: VerifyOtpIn):
             (token, user_id, now_iso),
         )
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user_row:
+            _sync_active_user_address(conn, dict(user_row), label="Home")
         return {"token": token, "user": dict(user_row)}
+
+
+def _list_user_addresses(conn: Any, user_id: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM user_addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC",
+        (user_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _ensure_user_address_book(conn: Any, user_row: dict[str, Any]) -> list[dict[str, Any]]:
+    existing = _list_user_addresses(conn, user_row["id"])
+    if existing:
+        return existing
+    addr_text = (user_row.get("address") or "").strip()
+    if not addr_text:
+        return []
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """
+        INSERT INTO user_addresses (
+            user_id, label, name, address, landmark, pincode,
+            latitude, longitude, distance_km, dietary_notes, is_default, created_at
+        ) VALUES (?, 'Home', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        """,
+        (
+            user_row["id"],
+            user_row.get("name") or "",
+            addr_text,
+            user_row.get("landmark") or "",
+            user_row.get("pincode") or "",
+            user_row.get("latitude"),
+            user_row.get("longitude"),
+            user_row.get("distance_km"),
+            user_row.get("dietary_notes") or "",
+            now_iso,
+        ),
+    )
+    return _list_user_addresses(conn, user_row["id"])
+
+
+def _sync_active_user_address(conn: Any, user_row: dict[str, Any], label: str = "Home") -> None:
+    addr_text = (user_row.get("address") or "").strip()
+    if not addr_text:
+        return
+    default_row = conn.execute(
+        "SELECT id FROM user_addresses WHERE user_id = ? AND is_default = 1 ORDER BY id DESC LIMIT 1",
+        (user_row["id"],),
+    ).fetchone()
+    if default_row:
+        conn.execute(
+            """
+            UPDATE user_addresses
+            SET name = ?, address = ?, landmark = ?, pincode = ?,
+                latitude = COALESCE(?, latitude),
+                longitude = COALESCE(?, longitude),
+                distance_km = COALESCE(?, distance_km),
+                dietary_notes = ?
+            WHERE id = ?
+            """,
+            (
+                user_row.get("name") or "",
+                addr_text,
+                user_row.get("landmark") or "",
+                user_row.get("pincode") or "",
+                user_row.get("latitude"),
+                user_row.get("longitude"),
+                user_row.get("distance_km"),
+                user_row.get("dietary_notes") or "",
+                default_row["id"],
+            ),
+        )
+    else:
+        _ensure_user_address_book(conn, user_row)
 
 
 @app.get("/api/users/me")
 def get_me(user: dict[str, Any] = Depends(require_user)):
     with db_session() as conn:
         sub = get_active_subscription_for_user(conn, user["id"])
+        addresses = _ensure_user_address_book(conn, user)
         return {
             "user": user,
             "active_subscription": serialize_subscription(conn, sub) if sub else None,
+            "addresses": addresses,
         }
 
 
@@ -886,8 +976,162 @@ def update_me(payload: UpdateProfileIn, user: dict[str, Any] = Depends(require_u
                 user["id"],
             ),
         )
-        updated = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
-        return {"user": dict(updated)}
+        updated = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+        _sync_active_user_address(conn, updated)
+        addresses = _ensure_user_address_book(conn, updated)
+        return {"user": updated, "addresses": addresses}
+
+
+@app.get("/api/users/me/addresses")
+def list_my_addresses(user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        addresses = _ensure_user_address_book(conn, user)
+        return {"addresses": addresses, "user": user}
+
+
+@app.post("/api/users/me/addresses")
+def add_my_address(payload: SaveAddressIn, user: dict[str, Any] = Depends(require_user)):
+    addr_clean = payload.address.strip()
+    if not addr_clean:
+        raise HTTPException(status_code=400, detail="Delivery address is required")
+    label_clean = (payload.label or "Home").strip()[:32] or "Home"
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with db_session() as conn:
+        _ensure_user_address_book(conn, user)
+        dist_km = require_delivery_zone(payload.latitude, payload.longitude, conn=conn)
+        if payload.make_default:
+            conn.execute("UPDATE user_addresses SET is_default = 0 WHERE user_id = ?", (user["id"],))
+        name_val = (payload.name or user["name"]).strip()
+        notes_val = payload.dietary_notes if payload.dietary_notes is not None else (user.get("dietary_notes") or "")
+        conn.execute(
+            """
+            INSERT INTO user_addresses (
+                user_id, label, name, address, landmark, pincode,
+                latitude, longitude, distance_km, dietary_notes, is_default, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user["id"],
+                label_clean,
+                name_val,
+                addr_clean,
+                payload.landmark.strip(),
+                payload.pincode.strip(),
+                payload.latitude,
+                payload.longitude,
+                dist_km,
+                notes_val,
+                1 if payload.make_default else 0,
+                now_iso,
+            ),
+        )
+        if payload.make_default:
+            conn.execute(
+                """
+                UPDATE users
+                SET name = ?, address = ?, landmark = ?, pincode = ?,
+                    latitude = COALESCE(?, latitude),
+                    longitude = COALESCE(?, longitude),
+                    distance_km = COALESCE(?, distance_km),
+                    dietary_notes = ?
+                WHERE id = ?
+                """,
+                (
+                    name_val,
+                    addr_clean,
+                    payload.landmark.strip(),
+                    payload.pincode.strip(),
+                    payload.latitude,
+                    payload.longitude,
+                    dist_km,
+                    notes_val,
+                    user["id"],
+                ),
+            )
+        updated_user = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+        addresses = _list_user_addresses(conn, user["id"])
+        return {"user": updated_user, "addresses": addresses}
+
+
+@app.put("/api/users/me/addresses/{addr_id}/select")
+def select_my_address(addr_id: int, user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM user_addresses WHERE id = ? AND user_id = ?",
+            (addr_id, user["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Saved address not found")
+        addr = dict(row)
+        dist_km = require_delivery_zone(addr.get("latitude"), addr.get("longitude"), conn=conn)
+        conn.execute("UPDATE user_addresses SET is_default = 0 WHERE user_id = ?", (user["id"],))
+        conn.execute(
+            "UPDATE user_addresses SET is_default = 1, distance_km = COALESCE(?, distance_km) WHERE id = ?",
+            (dist_km, addr_id),
+        )
+        conn.execute(
+            """
+            UPDATE users
+            SET name = ?, address = ?, landmark = ?, pincode = ?,
+                latitude = ?, longitude = ?, distance_km = COALESCE(?, distance_km),
+                dietary_notes = ?
+            WHERE id = ?
+            """,
+            (
+                addr.get("name") or user["name"],
+                addr["address"],
+                addr.get("landmark") or "",
+                addr.get("pincode") or "",
+                addr.get("latitude"),
+                addr.get("longitude"),
+                dist_km,
+                addr.get("dietary_notes") if addr.get("dietary_notes") is not None else (user.get("dietary_notes") or ""),
+                user["id"],
+            ),
+        )
+        updated_user = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+        addresses = _list_user_addresses(conn, user["id"])
+        return {"user": updated_user, "addresses": addresses}
+
+
+@app.delete("/api/users/me/addresses/{addr_id}")
+def delete_my_address(addr_id: int, user: dict[str, Any] = Depends(require_user)):
+    with db_session() as conn:
+        addresses = _ensure_user_address_book(conn, user)
+        if len(addresses) <= 1:
+            raise HTTPException(status_code=400, detail="Keep at least one delivery address in your Address Book")
+        row = conn.execute(
+            "SELECT * FROM user_addresses WHERE id = ? AND user_id = ?",
+            (addr_id, user["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Saved address not found")
+        was_default = bool(row["is_default"])
+        conn.execute("DELETE FROM user_addresses WHERE id = ? AND user_id = ?", (addr_id, user["id"]))
+        remaining = _list_user_addresses(conn, user["id"])
+        if was_default and remaining:
+            top = remaining[0]
+            conn.execute("UPDATE user_addresses SET is_default = 1 WHERE id = ?", (top["id"],))
+            conn.execute(
+                """
+                UPDATE users
+                SET address = ?, landmark = ?, pincode = ?,
+                    latitude = ?, longitude = ?, distance_km = ?
+                WHERE id = ?
+                """,
+                (
+                    top["address"],
+                    top.get("landmark") or "",
+                    top.get("pincode") or "",
+                    top.get("latitude"),
+                    top.get("longitude"),
+                    top.get("distance_km"),
+                    user["id"],
+                ),
+            )
+            remaining = _list_user_addresses(conn, user["id"])
+        updated_user = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+        return {"user": updated_user, "addresses": remaining}
 
 
 @app.delete("/api/users/me")
@@ -1034,7 +1278,7 @@ def get_active_subscription(user: dict[str, Any] = Depends(require_user)):
     with db_session() as conn:
         sub = get_active_subscription_for_user(conn, user["id"])
         all_subs = conn.execute(
-            "SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+            "SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 50",
             (user["id"],),
         ).fetchall()
         return {

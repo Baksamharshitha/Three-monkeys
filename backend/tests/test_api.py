@@ -849,3 +849,109 @@ def test_6km_madhapur_delivery_zone_and_open_maps(tmp_path: Path):
             assert area_restored["within_zone"] is False
 
     asyncio.run(run())
+
+
+def test_saved_addresses_my_plans_and_web_about_help(tmp_path: Path):
+    async def run():
+        async with make_client(tmp_path) as client:
+            # 1. Web pages render About Three Monkeys, Help & Support, Facebook link, and My Plans
+            landing_html = (await client.get("/")).text
+            assert "About Three Monkeys" in landing_html
+            assert "Help &amp; Support" in landing_html
+            assert "support@threemonkeys.kitchen" in landing_html
+            assert "https://www.facebook.com/share/1EPpEQRgS2/" in landing_html
+
+            profile_html = (await client.get("/profile")).text
+            assert "My Plans (Active &amp; Taken)" in profile_html
+            assert "About Three Monkeys" in profile_html
+            assert "Saved Delivery Addresses" in profile_html
+
+            # 2. Registered user gets auto-seeded Home address & can add/switch/delete saved addresses
+            hdrs, _ = await register_user(client, phone="9876500112", name="Karthik")
+            list_1 = (await client.get("/api/users/me/addresses", headers=hdrs)).json()["addresses"]
+            assert len(list_1) == 1
+            home_id = list_1[0]["id"]
+            home_addr = list_1[0]["address"]
+            assert list_1[0]["is_default"] == 1
+
+            # > 6 km address blocked
+            out_add = await client.post(
+                "/api/users/me/addresses",
+                headers=hdrs,
+                json={
+                    "label": "Far Away",
+                    "address": "LB Nagar, Hyderabad",
+                    "latitude": 17.3457,
+                    "longitude": 78.5522,
+                    "make_default": True,
+                },
+            )
+            assert out_add.status_code == 400
+
+            # Inside 6 km succeeds
+            work_add = await client.post(
+                "/api/users/me/addresses",
+                headers=hdrs,
+                json={
+                    "label": "Work",
+                    "address": "Cyber Towers, HITEC City, Madhapur",
+                    "landmark": "Near Metro",
+                    "pincode": "500081",
+                    "latitude": 17.4504,
+                    "longitude": 78.3812,
+                    "make_default": True,
+                },
+            )
+            assert work_add.status_code == 200
+            work_body = work_add.json()
+            assert len(work_body["addresses"]) == 2
+            assert work_body["user"]["address"] == "Cyber Towers, HITEC City, Madhapur"
+            work_id = [a["id"] for a in work_body["addresses"] if a["label"] == "Work"][0]
+
+            # Switch back to Home
+            sel_home = await client.put(f"/api/users/me/addresses/{home_id}/select", headers=hdrs)
+            assert sel_home.status_code == 200
+            assert sel_home.json()["user"]["address"] == home_addr
+
+            # Remove Work address & prevent removing the last remaining address
+            del_work = await client.delete(f"/api/users/me/addresses/{work_id}", headers=hdrs)
+            assert del_work.status_code == 200
+            assert len(del_work.json()["addresses"]) == 1
+
+            del_last = await client.delete(f"/api/users/me/addresses/{home_id}", headers=hdrs)
+            assert del_last.status_code == 400
+
+            # 3. Subscribing twice shows both active & taken plans in history
+            sub1 = await client.post(
+                "/api/subscriptions",
+                headers=hdrs,
+                json={
+                    "plan_type": "daily",
+                    "category": "veg",
+                    "non_veg_type": "none",
+                    "meal_slot": "lunch",
+                    "start_date": "2099-01-01",
+                    "payment_method": "UPI",
+                },
+            )
+            assert sub1.status_code == 200
+            sub2 = await client.post(
+                "/api/subscriptions",
+                headers=hdrs,
+                json={
+                    "plan_type": "weekly",
+                    "category": "gym_veg",
+                    "non_veg_type": "none",
+                    "meal_slot": "lunch",
+                    "start_date": "2099-01-02",
+                    "payment_method": "Card",
+                },
+            )
+            assert sub2.status_code == 200
+            active_res = (await client.get("/api/subscriptions/active", headers=hdrs)).json()
+            assert active_res["active_subscription"]["plan_type"] == "weekly"
+            assert len(active_res["history"]) == 2
+            statuses = {h["plan_type"]: h["status"] for h in active_res["history"]}
+            assert statuses == {"weekly": "active", "daily": "completed"}
+
+    asyncio.run(run())

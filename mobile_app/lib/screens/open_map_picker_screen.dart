@@ -370,7 +370,7 @@ class _OpenMapPickerScreenState extends State<OpenMapPickerScreen> {
                       ],
                     ),
                     child: const Text(
-                      'Tap anywhere on OpenStreetMap to pin your delivery spot (within blue 6 km circle)',
+                      'Tap anywhere on Map to pin your delivery spot (within blue 6 km circle)',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: AppColors.navyDeep),
                     ),
@@ -419,7 +419,7 @@ class _OpenMapPickerScreenState extends State<OpenMapPickerScreen> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  _resolving ? 'Resolving address from OpenStreetMap...' : _address,
+                  _resolving ? 'Resolving address from Map...' : _address,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(

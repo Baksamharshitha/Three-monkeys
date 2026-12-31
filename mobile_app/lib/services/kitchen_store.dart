@@ -99,6 +99,7 @@ class KitchenStore extends ChangeNotifier {
   List<BannerItem> banners = [];
   SubscriptionRecord? activeSubscription;
   List<SubscriptionRecord> subscriptionHistory = [];
+  List<SavedAddress> savedAddresses = [];
 
   bool hasActiveSubForAddons = false;
   bool canOrderAddons = false;
@@ -780,6 +781,11 @@ class KitchenStore extends ChangeNotifier {
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+        if (body['addresses'] is List) {
+          savedAddresses = (body['addresses'] as List<dynamic>)
+              .map((e) => SavedAddress.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+        }
       } else {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         throw Exception(body['detail'] ?? 'Failed to update profile');
@@ -804,10 +810,286 @@ class KitchenStore extends ChangeNotifier {
         preferredNonVeg: selectedNonVegType,
         dietaryNotes: dietaryNotes,
       );
+      _syncLocalDefaultAddressFromUser();
     }
     if (user != null) {
       await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
     }
+    await _saveLocalAddresses(prefs);
+    notifyListeners();
+  }
+
+  void _syncLocalDefaultAddressFromUser() {
+    final u = user;
+    if (u == null || u.address.trim().isEmpty) return;
+    final idx = savedAddresses.indexWhere((a) => a.isDefault);
+    final updated = SavedAddress(
+      id: idx >= 0 ? savedAddresses[idx].id : DateTime.now().millisecondsSinceEpoch,
+      userId: u.id,
+      label: idx >= 0 ? savedAddresses[idx].label : 'Home',
+      name: u.name,
+      address: u.address,
+      landmark: u.landmark,
+      pincode: u.pincode,
+      latitude: u.latitude,
+      longitude: u.longitude,
+      distanceKm: u.distanceKm,
+      dietaryNotes: u.dietaryNotes,
+      isDefault: true,
+    );
+    if (idx >= 0) {
+      savedAddresses[idx] = updated;
+    } else {
+      savedAddresses.insert(0, updated);
+    }
+  }
+
+  Future<void> _saveLocalAddresses(SharedPreferences prefs) async {
+    await prefs.setString(
+      'tm_saved_addresses',
+      jsonEncode(savedAddresses.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<void> fetchSavedAddresses() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      try {
+        final res = await http.get(
+          Uri.parse('$serverUrl/api/users/me/addresses'),
+          headers: _authHeaders,
+        );
+        if (res.statusCode == 200) {
+          final body = jsonDecode(res.body) as Map<String, dynamic>;
+          savedAddresses = (body['addresses'] as List<dynamic>? ?? [])
+              .map((e) => SavedAddress.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList();
+          if (savedAddresses.isEmpty) _syncLocalDefaultAddressFromUser();
+          await _saveLocalAddresses(prefs);
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+    if (savedAddresses.isEmpty) {
+      _syncLocalDefaultAddressFromUser();
+    }
+    notifyListeners();
+  }
+
+  Future<void> addSavedAddress({
+    required String label,
+    required String name,
+    required String address,
+    required String landmark,
+    required String pincode,
+    required String dietaryNotes,
+    double? latitude,
+    double? longitude,
+    bool makeDefault = true,
+  }) async {
+    if (latitude != null && longitude != null) {
+      final dist = distanceKmForLiveZone(latitude, longitude);
+      if (liveRestrictionEnabled && dist > liveDeliveryRadiusKm) {
+        throw Exception(comingSoonMessageForLiveZone(dist));
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.post(
+        Uri.parse('$serverUrl/api/users/me/addresses'),
+        headers: _authHeaders,
+        body: jsonEncode({
+          'label': label.trim().isEmpty ? 'Home' : label.trim(),
+          'name': name.trim().isEmpty ? (user?.name ?? '') : name.trim(),
+          'address': address.trim(),
+          'landmark': landmark.trim(),
+          'pincode': pincode.trim(),
+          'latitude': ?latitude,
+          'longitude': ?longitude,
+          'dietary_notes': dietaryNotes.trim(),
+          'make_default': makeDefault,
+        }),
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Failed to save address');
+      }
+      user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+      savedAddresses = (body['addresses'] as List<dynamic>? ?? [])
+          .map((e) => SavedAddress.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } else if (user != null) {
+      final distVal = (latitude != null && longitude != null)
+          ? double.parse(distanceKmFromKitchen(latitude, longitude).toStringAsFixed(2))
+          : null;
+      if (makeDefault) {
+        savedAddresses = savedAddresses
+            .map((a) => SavedAddress(
+                  id: a.id,
+                  userId: a.userId,
+                  label: a.label,
+                  name: a.name,
+                  address: a.address,
+                  landmark: a.landmark,
+                  pincode: a.pincode,
+                  latitude: a.latitude,
+                  longitude: a.longitude,
+                  distanceKm: a.distanceKm,
+                  dietaryNotes: a.dietaryNotes,
+                  isDefault: false,
+                ))
+            .toList();
+      }
+      final newAddr = SavedAddress(
+        id: DateTime.now().millisecondsSinceEpoch,
+        userId: user!.id,
+        label: label.trim().isEmpty ? 'Home' : label.trim(),
+        name: name.trim().isEmpty ? user!.name : name.trim(),
+        address: address.trim(),
+        landmark: landmark.trim(),
+        pincode: pincode.trim(),
+        latitude: latitude,
+        longitude: longitude,
+        distanceKm: distVal,
+        dietaryNotes: dietaryNotes.trim(),
+        isDefault: makeDefault,
+      );
+      savedAddresses.insert(0, newAddr);
+      if (makeDefault) {
+        user = UserProfile(
+          id: user!.id,
+          name: newAddr.name,
+          phone: user!.phone,
+          address: newAddr.address,
+          landmark: newAddr.landmark,
+          pincode: newAddr.pincode,
+          latitude: newAddr.latitude,
+          longitude: newAddr.longitude,
+          distanceKm: newAddr.distanceKm,
+          preferredCategory: user!.preferredCategory,
+          preferredNonVeg: user!.preferredNonVeg,
+          dietaryNotes: newAddr.dietaryNotes,
+        );
+      }
+    }
+    if (user != null) {
+      await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
+    }
+    await _saveLocalAddresses(prefs);
+    notifyListeners();
+  }
+
+  Future<void> selectSavedAddress(int addressId) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.put(
+        Uri.parse('$serverUrl/api/users/me/addresses/$addressId/select'),
+        headers: _authHeaders,
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Failed to select address');
+      }
+      user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+      savedAddresses = (body['addresses'] as List<dynamic>? ?? [])
+          .map((e) => SavedAddress.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } else if (user != null) {
+      SavedAddress? chosen;
+      for (final a in savedAddresses) {
+        if (a.id == addressId) {
+          chosen = a;
+          break;
+        }
+      }
+      if (chosen == null) throw Exception('Address not found');
+      if (chosen.latitude != null && chosen.longitude != null) {
+        final dist = distanceKmForLiveZone(chosen.latitude!, chosen.longitude!);
+        if (liveRestrictionEnabled && dist > liveDeliveryRadiusKm) {
+          throw Exception(comingSoonMessageForLiveZone(dist));
+        }
+      }
+      savedAddresses = savedAddresses
+          .map((a) => SavedAddress(
+                id: a.id,
+                userId: a.userId,
+                label: a.label,
+                name: a.name,
+                address: a.address,
+                landmark: a.landmark,
+                pincode: a.pincode,
+                latitude: a.latitude,
+                longitude: a.longitude,
+                distanceKm: a.distanceKm,
+                dietaryNotes: a.dietaryNotes,
+                isDefault: a.id == addressId,
+              ))
+          .toList();
+      user = UserProfile(
+        id: user!.id,
+        name: chosen.name,
+        phone: user!.phone,
+        address: chosen.address,
+        landmark: chosen.landmark,
+        pincode: chosen.pincode,
+        latitude: chosen.latitude,
+        longitude: chosen.longitude,
+        distanceKm: chosen.distanceKm,
+        preferredCategory: user!.preferredCategory,
+        preferredNonVeg: user!.preferredNonVeg,
+        dietaryNotes: chosen.dietaryNotes,
+      );
+    }
+    if (user != null) {
+      await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
+    }
+    await _saveLocalAddresses(prefs);
+    notifyListeners();
+  }
+
+  Future<void> deleteSavedAddress(int addressId) async {
+    if (savedAddresses.length <= 1) {
+      throw Exception('Keep at least one delivery address in your Address Book');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (backendConnected && authToken != null && !authToken!.startsWith('local_')) {
+      final res = await http.delete(
+        Uri.parse('$serverUrl/api/users/me/addresses/$addressId'),
+        headers: _authHeaders,
+      );
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(body['detail'] ?? 'Failed to remove address');
+      }
+      user = UserProfile.fromJson(body['user'] as Map<String, dynamic>);
+      savedAddresses = (body['addresses'] as List<dynamic>? ?? [])
+          .map((e) => SavedAddress.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } else {
+      savedAddresses.removeWhere((a) => a.id == addressId);
+      if (savedAddresses.isNotEmpty && !savedAddresses.any((a) => a.isDefault)) {
+        final top = savedAddresses.first;
+        savedAddresses[0] = SavedAddress(
+          id: top.id,
+          userId: top.userId,
+          label: top.label,
+          name: top.name,
+          address: top.address,
+          landmark: top.landmark,
+          pincode: top.pincode,
+          latitude: top.latitude,
+          longitude: top.longitude,
+          distanceKm: top.distanceKm,
+          dietaryNotes: top.dietaryNotes,
+          isDefault: true,
+        );
+      }
+    }
+    if (user != null) {
+      await prefs.setString('tm_user_json', jsonEncode(user!.toJson()));
+    }
+    await _saveLocalAddresses(prefs);
     notifyListeners();
   }
 
@@ -815,9 +1097,12 @@ class KitchenStore extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('tm_auth_token');
     await prefs.remove('tm_user_json');
+    await prefs.remove('tm_saved_addresses');
     authToken = null;
     user = null;
     activeSubscription = null;
+    subscriptionHistory = [];
+    savedAddresses = [];
     adminAuthenticated = false;
     addonCart.clear();
     notifyListeners();
@@ -838,10 +1123,12 @@ class KitchenStore extends ChangeNotifier {
     await prefs.remove('tm_user_json');
     await prefs.remove('tm_registered_user');
     await prefs.remove('tm_local_sub');
+    await prefs.remove('tm_saved_addresses');
     authToken = null;
     user = null;
     activeSubscription = null;
     subscriptionHistory = [];
+    savedAddresses = [];
     adminAuthenticated = false;
     addonCart.clear();
     notifyListeners();
@@ -855,6 +1142,7 @@ class KitchenStore extends ChangeNotifier {
     if (authToken != null) {
       await Future.wait([
         fetchActiveSubscription(),
+        fetchSavedAddresses(),
         fetchAddons(),
         fetchNotifications(triggerBannerOnNew: false),
       ]);
@@ -1890,6 +2178,17 @@ class KitchenStore extends ChangeNotifier {
     // Keep track of _localSubscribers to avoid unused warning
     if (_localSubscribers.isEmpty && user != null) {
       _localSubscribers.add(user!.toJson());
+    }
+    final addrRaw = prefs.getString('tm_saved_addresses');
+    if (addrRaw != null) {
+      try {
+        savedAddresses = (jsonDecode(addrRaw) as List<dynamic>)
+            .map((e) => SavedAddress.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+      } catch (_) {}
+    }
+    if (savedAddresses.isEmpty && user != null && user!.address.trim().isNotEmpty) {
+      _syncLocalDefaultAddressFromUser();
     }
   }
 

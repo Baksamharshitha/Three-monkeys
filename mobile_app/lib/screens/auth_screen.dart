@@ -539,7 +539,7 @@ class _OtpAuthModalSheetState extends State<_OtpAuthModalSheet> {
                     icon: const Icon(Icons.map_outlined, size: 18),
                     label: Text(
                       _selectedDistKm == null
-                          ? 'Pick Address on OpenStreetMap (6 km Madhapur)'
+                          ? 'Pick Address on Map (6 km Madhapur)'
                           : 'Pinned ${_selectedDistKm!.toStringAsFixed(2)} km from Madhapur (Tap to Change)',
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                     ),

@@ -61,6 +61,23 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS user_addresses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                label TEXT DEFAULT 'Home',
+                name TEXT NOT NULL,
+                address TEXT NOT NULL,
+                landmark TEXT DEFAULT '',
+                pincode TEXT DEFAULT '',
+                latitude REAL DEFAULT NULL,
+                longitude REAL DEFAULT NULL,
+                distance_km REAL DEFAULT NULL,
+                dietary_notes TEXT DEFAULT '',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS otp_codes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 phone TEXT NOT NULL,

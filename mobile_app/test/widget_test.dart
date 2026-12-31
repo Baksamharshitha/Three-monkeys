@@ -350,7 +350,55 @@ void main() {
     await tester.tap(find.text('Get Started'));
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.text('Pick Address on OpenStreetMap (6 km Madhapur)'), findsOneWidget);
+    expect(find.text('Pick Address on Map (6 km Madhapur)'), findsOneWidget);
+  });
+
+  testWidgets('Profile navigates to separate My Plans and Address Book pages without duplicate zone card',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = KitchenStore();
+    await store.initialize(startTimers: false);
+    addTearDown(store.dispose);
+    store.user = UserProfile(
+      id: 1,
+      name: 'Harshi',
+      phone: '+919876543210',
+      address: 'VIP Hills, Madhapur, Hyderabad',
+      latitude: 17.4540,
+      longitude: 78.3880,
+      distanceKm: 0.04,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(),
+        home: Scaffold(body: ProfileScreen(store: store)),
+      ),
+    );
+    await tester.pump();
+
+    // Delivery Location & Zone must not be repeated on the main Profile screen
+    expect(find.text('Delivery Location & Zone'), findsNothing);
+
+    // Tapping My Plans opens full MyPlansPage
+    await tester.scrollUntilVisible(find.text('My Plans'), 250);
+    await tester.ensureVisible(find.text('My Plans'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('My Plans'));
+    await tester.pumpAndSettle();
+    expect(find.text('Active plans & all taken meal plans'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
+    await tester.pumpAndSettle();
+
+    // Tapping Address Book opens full AddressBookPage with Delivery Location & Zone inside
+    await tester.scrollUntilVisible(find.text('Address Book'), 250);
+    await tester.ensureVisible(find.text('Address Book'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Address Book'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved addresses & delivery zone'), findsOneWidget);
+    expect(find.text('Delivery Location & Zone'), findsOneWidget);
+    expect(find.text('Add New Address (Map)'), findsOneWidget);
   });
 
   testWidgets('Subscription screen blocks Today after 10AM for Daily, Weekly, and Monthly plans',

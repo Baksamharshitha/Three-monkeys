@@ -407,3 +407,63 @@ class BannerItem {
         sortOrder: (json['sort_order'] as num?)?.toInt() ?? 0,
       );
 }
+
+class SavedAddress {
+  final int id;
+  final int userId;
+  final String label;
+  final String name;
+  final String address;
+  final String landmark;
+  final String pincode;
+  final double? latitude;
+  final double? longitude;
+  final double? distanceKm;
+  final String dietaryNotes;
+  final bool isDefault;
+
+  SavedAddress({
+    required this.id,
+    this.userId = 1,
+    this.label = 'Home',
+    required this.name,
+    required this.address,
+    this.landmark = '',
+    this.pincode = '',
+    this.latitude,
+    this.longitude,
+    this.distanceKm,
+    this.dietaryNotes = '',
+    this.isDefault = false,
+  });
+
+  factory SavedAddress.fromJson(Map<String, dynamic> json) => SavedAddress(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        userId: (json['user_id'] as num?)?.toInt() ?? 1,
+        label: json['label']?.toString() ?? 'Home',
+        name: json['name']?.toString() ?? '',
+        address: json['address']?.toString() ?? '',
+        landmark: json['landmark']?.toString() ?? '',
+        pincode: json['pincode']?.toString() ?? '',
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
+        distanceKm: (json['distance_km'] as num?)?.toDouble(),
+        dietaryNotes: json['dietary_notes']?.toString() ?? '',
+        isDefault: json['is_default'] == true || json['is_default'] == 1,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'user_id': userId,
+        'label': label,
+        'name': name,
+        'address': address,
+        'landmark': landmark,
+        'pincode': pincode,
+        'latitude': latitude,
+        'longitude': longitude,
+        'distance_km': distanceKm,
+        'dietary_notes': dietaryNotes,
+        'is_default': isDefault,
+      };
+}

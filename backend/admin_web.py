@@ -132,7 +132,7 @@ async function handleAdminLogin(e) {
         "addons": ("Add On Menu", "Manage daily 8:00 AM – 11:00 AM add-on dishes & track customer add-on orders"),
         "banners": ("App Banners", "Create & manage Top Hero and Bottom Promo banners shown inside the mobile app"),
         "notifications": ("Push Notifications", "Send Out for Delivery alerts to all users & broadcast custom kitchen updates"),
-        "delivery_zone": ("Address Restriction & 6 km Zone", "Configure kitchen coordinates, OpenStreetMap radius limit & reset back to Madhapur"),
+        "delivery_zone": ("Address Restriction & 6 km Zone", "Configure kitchen coordinates, Map radius limit & reset back to Madhapur"),
     }
     title, subtitle = page_titles.get(active_nav, page_titles["overview"])
 
@@ -1072,7 +1072,7 @@ async function renderDeliveryZone() {{
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0">Live OpenStreetMap Delivery Radius Preview</h3>
+        <h3 style="margin-top:0">Live Map Delivery Radius Preview</h3>
         <p style="color:var(--muted);font-size:12.5px">Click on the map or drag the pin to reposition the kitchen hub, then click <b>Save Address Restriction</b>.</p>
         <div id="admin_osm_map" style="height:360px;border-radius:14px;border:1px solid var(--border);overflow:hidden;background:#101318"></div>
       </div>
